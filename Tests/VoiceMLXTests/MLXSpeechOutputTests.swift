@@ -5,6 +5,27 @@ import XCTest
 @testable import VoiceMLX
 
 final class MLXSpeechOutputTests: XCTestCase {
+    func testPlaybackBufferScalesAmplitudeLinearly() throws {
+        let samples: [Float] = [-1, -0.5, 0, 0.25, 1]
+        let buffer = try SpeechChunkPlayer(volume: 0.25).makeBuffer(
+            samples: samples, sampleRate: 24_000)
+        let channel = try XCTUnwrap(buffer.floatChannelData?.pointee)
+        XCTAssertEqual(
+            Array(UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength))),
+            [-0.25, -0.125, 0, 0.0625, 0.25]
+        )
+    }
+
+    func testDefaultPlaybackBufferPreservesSamplesExactly() throws {
+        let samples: [Float] = [-0.9, -0.0, 0, 0.1, 0.9]
+        let buffer = try SpeechChunkPlayer().makeBuffer(samples: samples, sampleRate: 24_000)
+        let channel = try XCTUnwrap(buffer.floatChannelData?.pointee)
+        XCTAssertEqual(
+            UnsafeBufferPointer(start: channel, count: Int(buffer.frameLength)).map(\.bitPattern),
+            samples.map(\.bitPattern)
+        )
+    }
+
     func testCheckpointCatalogPinsImmutableRevisions() {
         for checkpoint in MLXSpeechCheckpoint.allCases {
             XCTAssertEqual(

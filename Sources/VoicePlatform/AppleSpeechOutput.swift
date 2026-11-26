@@ -5,6 +5,7 @@ import VoiceCore
 @MainActor
 public final class AppleSpeechOutput: NSObject, SpeechOutputting {
     private let synthesizer = AVSpeechSynthesizer()
+    private let playbackVolume: Float
     private var activeUtterance: AVSpeechUtterance?
     private var completion: CheckedContinuation<Void, Error>?
     private var playbackStarted: (@Sendable () -> Void)?
@@ -24,7 +25,12 @@ public final class AppleSpeechOutput: NSObject, SpeechOutputting {
         }
     )
 
-    public override init() {
+    public override convenience init() {
+        self.init(playbackVolume: 1)
+    }
+
+    public init(playbackVolume: Float) {
+        self.playbackVolume = playbackVolume
         super.init()
         synthesizer.delegate = delegateProxy
     }
@@ -66,6 +72,7 @@ public final class AppleSpeechOutput: NSObject, SpeechOutputting {
                 ?? AVSpeechSynthesisVoice(language: "en-US")
         }
         utterance.rate = 0.52
+        if playbackVolume != 1 { utterance.volume = playbackVolume }
         activeUtterance = utterance
         playbackStarted = onPlaybackStarted
 

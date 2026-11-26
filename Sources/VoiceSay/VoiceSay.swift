@@ -39,7 +39,7 @@ struct VoiceSay: AsyncParsableCommand {
             text preview after acquiring the speech lock; --notify-push also \
             sends that notification to the configured ntfy server.
             """,
-        version: "0.1.0"
+        version: "0.1.1"
     )
 
     // Default parsing, not .captureForPassthrough: the latter swallows --help
@@ -114,6 +114,19 @@ struct VoiceSay: AsyncParsableCommand {
             """
     )
     var speed: Float = 1
+
+    @Option(
+        name: .long,
+        parsing: .unconditional,
+        help: "Linear playback volume, greater than 0 and at most 1 (default: 1.0).",
+        transform: { value in
+            guard let volume = Double(value), volume.isFinite, volume > 0, volume <= 1 else {
+                throw ValidationError("--volume must be a number greater than 0 and at most 1.")
+            }
+            return volume
+        }
+    )
+    var volume: Double = 1
 
     @Option(
         name: .long,
@@ -275,7 +288,8 @@ struct VoiceSay: AsyncParsableCommand {
             sampling: MLXTTSSampling(
                 temperature: temperature, topK: MLXSpeechOutput.defaultSampling.topK,
                 topP: MLXSpeechOutput.defaultSampling.topP, seed: seed),
-            speed: speed
+            speed: speed,
+            volume: volume
         )
         try await Self.speak(
             blocks, options: options, narration: narration, quiet: quiet, wait: wait,
@@ -293,6 +307,7 @@ struct VoiceSay: AsyncParsableCommand {
         var announcePause: Bool
         var sampling: MLXTTSSampling
         var speed: Float
+        var volume: Double
     }
 
     private static func speak(
@@ -360,6 +375,7 @@ struct VoiceSay: AsyncParsableCommand {
             configuration: options.configuration,
             sampling: narration.sampling,
             playbackRate: narration.speed,
+            playbackVolume: narration.volume,
             onPreparation: { stage in
                 guard !quiet else { return }
                 report(stage)
@@ -378,7 +394,8 @@ struct VoiceSay: AsyncParsableCommand {
                 if let terminal {
                     group.addTask {
                         await listenForPause(
-                            terminal, output: output, announce: narration.announcePause
+                            terminal, output: output, announce: narration.announcePause,
+                            volume: Float(narration.volume)
                         )
                     }
                 }
@@ -419,9 +436,9 @@ struct VoiceSay: AsyncParsableCommand {
     }
 
     private static func listenForPause(
-        _ terminal: VoiceSayTerminal, output: MLXSpeechOutput, announce: Bool
+        _ terminal: VoiceSayTerminal, output: MLXSpeechOutput, announce: Bool, volume: Float
     ) async {
-        let feedback = announce ? await AppleSpeechOutput() : nil
+        let feedback = announce ? await AppleSpeechOutput(playbackVolume: volume) : nil
         var announcement: Task<Void, Never>?
         for await _ in terminal.spaces {
             guard !Task.isCancelled else { break }

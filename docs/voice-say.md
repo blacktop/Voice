@@ -107,6 +107,14 @@ preset or clone is steadier for long reads.
 `--speed 1.2` reads 20% faster and shortens pauses by the same factor. It works
 with every model without relying on the model to follow pace instructions.
 
+`--volume` scales playback amplitude linearly. For example, `--volume 0.5`
+halves the amplitude. Use a number greater than 0 and at most 1 (default
+`1.0`). It applies to arguments, files, stdin, `--stream`, and the optional
+spoken pause cue. It does not change the Mac's system volume.
+
+This option first appears in `voice-say` 0.1.1. Scripts can check whether
+`voice-say --help` lists `--volume` before passing it.
+
 Use `--timings` to report model preparation, synthesis and audio durations,
 trimmed silence, the longest internal quiet interval, queue wait, and playback
 idle time. Output goes to stderr even with `--quiet`. Compare the same text

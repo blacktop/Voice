@@ -209,16 +209,18 @@ public actor MLXSpeechOutput: SpeechOutputting {
 
     /// `playbackRate` stretches time without changing pitch: 1.2 reads a
     /// fifth faster and shortens every rest by the same factor.
+    /// `playbackVolume` multiplies the amplitude of each audio sample.
     public init(
         checkpoint: MLXSpeechCheckpoint,
         configuration: MLXVoiceConfiguration,
         sampling: MLXTTSSampling = MLXSpeechOutput.defaultSampling,
         playbackRate: Float = 1,
+        playbackVolume: Double = 1,
         onPreparation: @escaping PreparationHandler = { _ in }
     ) {
         self.configuration = configuration
         self.sampling = sampling
-        player = SpeechChunkPlayer(rate: playbackRate)
+        player = SpeechChunkPlayer(rate: playbackRate, volume: playbackVolume)
         self.checkpoint = checkpoint
         runtime = MLXTTSRuntime(
             configuration: MLXTTSConfiguration(
@@ -471,6 +473,7 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
         capacity: SpeechChunkPlayer.maximumScheduledBufferCount
     )
     private let rate: Float
+    private let volume: Double
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
     private var format: AVAudioFormat?
@@ -478,15 +481,16 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
 
     /// `rate` is a playback speed multiplier applied by a pitch-preserving
     /// time stretch; 1 plays the model's audio as generated.
-    init(rate: Float = 1) {
+    init(rate: Float = 1, volume: Double = 1) {
         self.rate = rate
+        self.volume = volume
     }
 
     var idleSeconds: Double { bufferQueue.idleSeconds }
 
     func enqueue(samples: [Float], sampleRate: Double) async throws {
         guard !samples.isEmpty else { return }
-        let buffer = try Self.makeBuffer(samples: samples, sampleRate: sampleRate)
+        let buffer = try makeBuffer(samples: samples, sampleRate: sampleRate)
         let reservation = try await bufferQueue.reserve()
         do {
             try withLock {
@@ -574,7 +578,7 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
         return node
     }
 
-    private static func makeBuffer(
+    func makeBuffer(
         samples: [Float],
         sampleRate: Double
     ) throws -> AVAudioPCMBuffer {
@@ -591,9 +595,15 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
         else {
             throw MLXSpeechRecognizerError.invalidAudioFormat
         }
-        samples.withUnsafeBufferPointer { pointer in
-            guard let base = pointer.baseAddress else { return }
-            channel.update(from: base, count: samples.count)
+        if volume == 1 {
+            samples.withUnsafeBufferPointer { pointer in
+                guard let base = pointer.baseAddress else { return }
+                channel.update(from: base, count: samples.count)
+            }
+        } else {
+            for (index, sample) in samples.enumerated() {
+                channel[index] = Float(Double(sample) * volume)
+            }
         }
         buffer.frameLength = AVAudioFrameCount(samples.count)
         return buffer

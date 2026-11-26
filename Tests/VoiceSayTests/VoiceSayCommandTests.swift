@@ -113,6 +113,25 @@ final class VoiceSayCommandTests: XCTestCase {
         XCTAssertThrowsError(try parse(["--speed", "inf", "hi"]))
     }
 
+    func testVolumeDefaultsToUnityAndAcceptsValidValues() throws {
+        XCTAssertEqual(try parse(["hi"]).volume, 1)
+        XCTAssertEqual(try parse(["--volume", "0.5", "hi"]).volume, 0.5)
+        XCTAssertEqual(try parse(["--file", "notes.md", "--volume", "1"]).volume, 1)
+        XCTAssertEqual(try parse(["--stream", "--volume", "0.125"]).volume, 0.125)
+    }
+
+    func testInvalidVolumeIsRejectedDuringParsing() {
+        for value in ["0", "-0.5", "1.00000001", "nan", "inf", "loud"] {
+            XCTAssertThrowsError(try parse(["--volume", value, "hi"]), value) { error in
+                let message = VoiceSay.message(for: error)
+                XCTAssertTrue(
+                    message.contains("--volume must be a number greater than 0 and at most 1."),
+                    message
+                )
+            }
+        }
+    }
+
     func testFlagsAreParsedRatherThanTreatedAsText() throws {
         let command = try parse(["--voice", "Aiden", "--tier", "large", "hello", "there"])
         XCTAssertEqual(command.voice, "Aiden")
