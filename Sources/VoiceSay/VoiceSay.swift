@@ -297,7 +297,8 @@ struct VoiceSay: AsyncParsableCommand {
             blocks, options: options, narration: narration, quiet: quiet, wait: wait,
             notification: try context.map {
                 try notification.message(context: $0, previewParts: blocks.lazy.map(\.text))
-            }
+            },
+            rexFailure: context?.rexFailure
         )
     }
 
@@ -318,7 +319,8 @@ struct VoiceSay: AsyncParsableCommand {
         narration: NarrationOptions,
         quiet: Bool,
         wait: Bool,
-        notification: NotificationMessage?
+        notification: NotificationMessage?,
+        rexFailure: String?
     ) async throws {
         // The MLX runtime prints model diagnostics to stdout. Speaking produces
         // no stdout output of its own, so redirect the descriptor to stderr and
@@ -343,7 +345,11 @@ struct VoiceSay: AsyncParsableCommand {
                 note(busyMessage)
             },
             report: { note($0) },
-            post: { try await NotificationClient.send(.post($0)) },
+            post: { message in
+                var response = try await NotificationClient.send(.post(message))
+                if let rexFailure { response.failures.append(rexFailure) }
+                return response
+            },
             speak: {
                 try await synthesize(blocks, options: options, narration: narration, quiet: quiet)
             }

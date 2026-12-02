@@ -15,9 +15,12 @@ public struct RexNotificationContext: Codable, Sendable, Equatable {
     {
         self.session = try Self.identifier(session, kind: "session")
         self.block = try Self.identifier(block, kind: "block")
-        self.server = try Self.socketPath(
-            server ?? NSHomeDirectory() + "/Library/Application Support/rex/server.sock")
+        self.server = try Self.socketPath(server ?? Self.defaultServer)
         self.client = try client.map { try Self.identifier($0, kind: "client") }
+    }
+
+    static var defaultServer: String {
+        NSHomeDirectory() + "/Library/Application Support/rex/server.sock"
     }
 
     public func validate() throws {
@@ -27,12 +30,13 @@ public struct RexNotificationContext: Codable, Sendable, Equatable {
         }
     }
 
+    /// The target the options name. A block from REX_BLOCK is an
+    /// `InheritedRexBlock` instead, because Rex must confirm it.
     static func resolve(
         session: String?, block: String?, server: String?, client: String?,
         environment: [String: String]
     ) throws -> Self? {
         let session = session ?? environment["REX_SESSION"]
-        let block = block ?? environment["REX_BLOCK"]
         guard session != nil || block != nil || server != nil || client != nil else { return nil }
         guard let session, let block else {
             throw VoiceNotificationError(
@@ -70,6 +74,38 @@ public struct RexNotificationContext: Codable, Sendable, Equatable {
                 "Rex socket must be an absolute local path of at most 103 bytes")
         }
         return URL(fileURLWithPath: path).standardizedFileURL.path
+    }
+}
+
+/// A block named by REX_BLOCK rather than an option. Rex sets only REX_BLOCK and
+/// REX_SERVER, and a daemon or tmux server started in a Rex block keeps them
+/// after it stops running there. Rex supplies the session and confirms that
+/// this process runs in the block before it becomes a target.
+struct InheritedRexBlock: Sendable, Equatable {
+    let session: String?
+    let block: String
+    let server: String
+    let client: String?
+
+    init(session: String?, block: String, server: String?, client: String?) throws {
+        self.session = try session.map {
+            try RexNotificationContext.identifier($0, kind: "session")
+        }
+        self.block = try RexNotificationContext.identifier(block, kind: "block")
+        self.server = try RexNotificationContext.socketPath(
+            server ?? RexNotificationContext.defaultServer)
+        self.client = try client.map { try RexNotificationContext.identifier($0, kind: "client") }
+    }
+
+    static func resolve(
+        session: String?, block: String?, server: String?, client: String?,
+        environment: [String: String]
+    ) throws -> Self? {
+        guard block == nil, let inherited = environment["REX_BLOCK"] else { return nil }
+        return try Self(
+            session: session ?? environment["REX_SESSION"], block: inherited,
+            server: server ?? environment["REX_SERVER"],
+            client: client ?? environment["REX_CLIENT"])
     }
 }
 
@@ -140,13 +176,30 @@ enum RexNotification {
             serverProcess: identity)
     }
 
-    /// Whether this process runs under the block's terminal process, or nil when
-    /// Rex cannot say. Posting captures the target through the same server, so
-    /// it reports that Rex failure instead.
-    static func runsInBlock(_ context: RexNotificationContext) async -> Bool? {
-        guard let control = try? RexControl(socket: context.server) else { return nil }
-        return try? await runsInBlock(
-            context, pid: getpid(), control: control, parent: parentProcess)
+    /// The target an inherited block names, or nil when this process runs
+    /// outside that block.
+    static func confirm(_ inherited: InheritedRexBlock) async throws -> RexNotificationContext? {
+        try await confirm(
+            inherited, pid: getpid(), control: RexControl(socket: inherited.server),
+            parent: parentProcess)
+    }
+
+    static func confirm(
+        _ inherited: InheritedRexBlock, pid: Int32, control: RexControl,
+        parent: (Int32) -> Int32?
+    ) async throws -> RexNotificationContext? {
+        let session: String
+        if let known = inherited.session {
+            session = known
+        } else {
+            // A full block ID in the scope names the session that holds it.
+            session = try await locate(inherited.block, scope: inherited.block, control: control)
+        }
+        let context = try RexNotificationContext(
+            session: session, block: inherited.block, server: inherited.server,
+            client: inherited.client)
+        return try await runsInBlock(context, pid: pid, control: control, parent: parent)
+            ? context : nil
     }
 
     static func runsInBlock(
@@ -287,14 +340,26 @@ enum RexNotification {
 
     private static func resolve(_ context: RexNotificationContext, control: RexControl) async throws
     {
+        let session = try await locate(context.block, scope: context.session, control: control)
+        guard session == context.session else {
+            throw VoiceNotificationError("the original Rex block is missing or detached")
+        }
+    }
+
+    /// The session holding `block` in a window, searched within `scope`.
+    private static func locate(_ block: String, scope: String, control: RexControl)
+        async throws -> String
+    {
         let response: RexResolveResponse = try await control.call(
-            .resolve, RexResolveArguments(session: context.session, block: context.block))
+            .resolve, RexResolveArguments(session: scope, block: block))
         guard response.results.count == 1, let result = response.results.first,
             result.status == "resolved", let target = result.target, target.kind == "block",
-            target.sessionID == context.session, target.blockID == context.block,
+            target.blockID == block, let session = target.sessionID,
+            (try? RexNotificationContext.identifier(session, kind: "session")) == session,
             let window = target.windowID,
             (try? RexNotificationContext.identifier(window, kind: "window")) == window
         else { throw VoiceNotificationError("the original Rex block is missing or detached") }
+        return session
     }
 
     private static func selectedWindow(_ context: RexNotificationContext, control: RexControl)

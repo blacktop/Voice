@@ -10,8 +10,10 @@ public struct VoiceNotificationError: LocalizedError, Sendable {
 public struct NotificationContext: Sendable {
     public let pane: String?
     public private(set) var rex: RexNotificationContext?
-    /// No --rex-block option was given, so a Rex block came from REX_BLOCK.
-    private let rexBlockInherited: Bool
+    /// The block REX_BLOCK names, which becomes `rex` once Rex confirms it.
+    let inheritedRex: InheritedRexBlock?
+    /// Why the inherited block gave no target: Rex could not answer.
+    public private(set) var rexFailure: String?
     private let tmuxSocket: String?
     private let zedProject: String?
     private let push: Bool
@@ -33,16 +35,23 @@ public struct NotificationContext: Sendable {
         }
         let pane = try TmuxNotificationContext.pane(
             explicit: pane, disabled: noPane || explicitRex, environment: environment)
-        let rex =
+        let wantsRex =
             !noRex && (explicitRex || (pane == nil && tmuxSocket == nil && zedProject == nil))
+        let inheritedRex =
+            wantsRex
+            ? try InheritedRexBlock.resolve(
+                session: rexSession, block: rexBlock, server: rexServer, client: rexClient,
+                environment: environment) : nil
+        let rex =
+            wantsRex && inheritedRex == nil
             ? try RexNotificationContext.resolve(
                 session: rexSession, block: rexBlock, server: rexServer, client: rexClient,
                 environment: environment) : nil
         self.pane = pane
         self.rex = rex
-        rexBlockInherited = rexBlock == nil
+        self.inheritedRex = inheritedRex
         self.tmuxSocket =
-            rex == nil
+            rex == nil && inheritedRex == nil
             ? TmuxNotificationContext.socket(explicit: tmuxSocket, environment: environment) : nil
         self.zedProject = try zedProject.map { try ZedProjectTarget.resolve($0).path }
         self.push = push
@@ -54,19 +63,21 @@ public struct NotificationContext: Sendable {
                 token: environment["VOICE_NOTIFY_NTFY_TOKEN"]) : nil
     }
 
-    /// Drops a Rex target named by REX_BLOCK unless this process runs in that
-    /// block. A daemon or tmux server started in a Rex block keeps the block's
-    /// variables after it stops running there.
+    /// Asks Rex to confirm the block REX_BLOCK names. It becomes the target
+    /// only when this process runs in it; when Rex cannot answer, the
+    /// notification has no Rex target and `rexFailure` says why.
     public func confirmingInheritedRex() async -> Self {
-        await confirmingInheritedRex { await RexNotification.runsInBlock($0) }
+        await confirmingInheritedRex { try await RexNotification.confirm($0) }
     }
 
-    func confirmingInheritedRex(runsInBlock: (RexNotificationContext) async -> Bool?) async
-        -> Self
-    {
-        guard rexBlockInherited, let rex, await runsInBlock(rex) == false else { return self }
+    func confirmingInheritedRex(
+        _ confirm: (InheritedRexBlock) async throws -> RexNotificationContext?
+    ) async -> Self {
+        guard let inheritedRex else { return self }
         var confirmed = self
-        confirmed.rex = nil
+        do { confirmed.rex = try await confirm(inheritedRex) } catch {
+            confirmed.rexFailure = "Rex: \(error.localizedDescription)"
+        }
         return confirmed
     }
 

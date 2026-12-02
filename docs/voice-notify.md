@@ -94,12 +94,14 @@ saw the alert.
 
 ## Native Rex sessions
 
-Inside a local Rex terminal, Voice can attach the session and block identified
-by `REX_SESSION` and `REX_BLOCK`. It uses `REX_BLOCK` only when the command runs
-under that block's terminal process: a daemon or tmux server started in a Rex
-block keeps the block's variables after it stops running there, so its
-notifications get no Rex target. If Rex cannot answer that check, Voice keeps
-the target and reports the Rex error when it posts. An existing tmux pane,
+Inside a local Rex terminal, Voice attaches the block named by `REX_BLOCK`.
+Rex sets only `REX_BLOCK` and `REX_SERVER`, so Voice asks Rex for the session
+that holds the block unless `REX_SESSION` or `--rex-session` supplies it. It
+uses the block only when the command runs under that block's terminal process:
+a daemon or tmux server started in a Rex block keeps the block's variables
+after it stops running there, so its notifications get no Rex target. If Rex
+cannot answer, the notification posts without a Rex target and the command
+reports the Rex error. An existing tmux pane,
 explicit tmux socket, or explicit Zed project keeps priority. Use `--no-pane`
 when you want the native Rex destination even if the shell inherited tmux
 context:

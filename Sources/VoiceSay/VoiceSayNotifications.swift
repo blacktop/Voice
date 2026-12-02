@@ -17,7 +17,7 @@ struct VoiceSayNotificationOptions: ParsableArguments {
     @Option(help: "Notification tmux socket.", completion: .file()) var notifyTmuxSocket: String?
     @Option(help: "Absolute local project directory to focus in Zed.", completion: .directory)
     var notifyZedProject: String?
-    @Option(help: "Full notification Rex session ID (default: REX_SESSION).")
+    @Option(help: "Full notification Rex session ID (default: REX_SESSION or REX_BLOCK's session).")
     var notifyRexSession: String?
     @Option(help: "Full notification Rex block ID (default: REX_BLOCK).")
     var notifyRexBlock: String?

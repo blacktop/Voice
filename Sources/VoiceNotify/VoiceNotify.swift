@@ -30,7 +30,7 @@ struct PostNotification: AsyncParsableCommand {
     @Option(
         help: "Absolute local project directory to open or focus in Zed.", completion: .directory)
     var zedProject: String?
-    @Option(help: "Full Rex session ID; defaults to REX_SESSION for native Rex terminals.")
+    @Option(help: "Full Rex session ID; defaults to REX_SESSION or REX_BLOCK's session.")
     var rexSession: String?
     @Option(help: "Full Rex block ID; defaults to REX_BLOCK.") var rexBlock: String?
     @Option(
@@ -71,13 +71,16 @@ struct PostNotification: AsyncParsableCommand {
 
     func run() async throws {
         let details = detailsStdin ? try await NotificationDetailsInput.read() : nil
+        let context: NotificationContext
         let message: NotificationMessage
         do {
-            let context = try await makeContext(environment: ProcessInfo.processInfo.environment)
+            context = try await makeContext(environment: ProcessInfo.processInfo.environment)
                 .confirmingInheritedRex()
             message = try notification(from: context, details: details)
         } catch { throw ValidationError(error.localizedDescription) }
-        try await NotificationClient.send(.post(message)).check()
+        var response = try await NotificationClient.send(.post(message))
+        if let rexFailure = context.rexFailure { response.failures.append(rexFailure) }
+        try response.check()
     }
 }
 
