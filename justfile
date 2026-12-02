@@ -91,7 +91,7 @@ _local-build configuration action:
     fi
 
 release-signed: generate
-    ./scripts/xcbuild.sh -quiet -project {{project}} -scheme {{scheme}} -configuration Release -destination '{{destination}}' -derivedDataPath {{release_derived_data}} -clonedSourcePackagesDirPath {{source_packages}} -onlyUsePackageVersionsFromResolvedFile ARCHS=arm64e ONLY_ACTIVE_ARCH=YES build
+    ./scripts/xcbuild.sh -quiet -project {{project}} -scheme {{scheme}} -configuration Release -destination '{{destination}}' -derivedDataPath {{release_derived_data}} -clonedSourcePackagesDirPath {{source_packages}} -onlyUsePackageVersionsFromResolvedFile -allowProvisioningUpdates ARCHS=arm64e ONLY_ACTIVE_ARCH=YES build
 
 # Build once, install the signed app and both CLIs, then relaunch.
 # The prefix applies to the CLI wrappers.
