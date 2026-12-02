@@ -91,9 +91,12 @@ final class RexNotificationTests: XCTestCase {
         }
         XCTAssertEqual(restored.rex, fixture.context)
         let click = NotificationClickTarget(rex: fixture.target)
-        let content = try VoiceNotificationAppDelegate.content(for: message, target: click)
+        let content = try VoiceNotificationAppDelegate.content(
+            for: message, target: click, postedAt: .now)
         XCTAssertEqual(NotificationClickTarget.decode(content.userInfo), click)
-        XCTAssertEqual(try VoiceNotificationAppDelegate.details(for: content).destination, .rex)
+        XCTAssertEqual(
+            try VoiceNotificationAppDelegate.details(for: content, postedAt: .now).destination,
+            .rex)
         let push = try NtfyPush.request(
             for: message,
             configuration: NtfyConfiguration(

@@ -7,22 +7,31 @@ public struct NotificationDetails: Equatable, Sendable {
     static let categoryIdentifier = "voice-notify.message"
     static let actionIdentifier = "voice-notify.details"
     static let userInfoKey = "voice-details"
+    /// The banner's subtitle starts with the posting time; Details shows the
+    /// sender's subtitle beside a separate, updating timestamp.
+    static let subtitleUserInfoKey = "voice-subtitle"
 
     public let title: String
     public let subtitle: String
     public let text: String
+    public let postedAt: Date
     let clickTarget: NotificationClickTarget?
 
     public var destination: NotificationDestination? { clickTarget?.destination }
 
-    public init(title: String, subtitle: String, text: String) {
-        self.init(title: title, subtitle: subtitle, text: text, clickTarget: nil)
+    public init(title: String, subtitle: String, text: String, postedAt: Date = .now) {
+        self.init(
+            title: title, subtitle: subtitle, text: text, postedAt: postedAt, clickTarget: nil)
     }
 
-    init(title: String, subtitle: String, text: String, clickTarget: NotificationClickTarget?) {
+    init(
+        title: String, subtitle: String, text: String, postedAt: Date = .now,
+        clickTarget: NotificationClickTarget?
+    ) {
         self.title = title
         self.subtitle = subtitle
         self.text = text
+        self.postedAt = postedAt
         self.clickTarget = clickTarget
     }
 

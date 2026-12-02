@@ -16,7 +16,7 @@ final class NotificationDestinationTests: XCTestCase {
             NotificationDetails.userInfoKey: Data("Full text".utf8),
             "voice-click": try JSONEncoder().encode(combined),
         ]
-        var details = try VoiceNotificationAppDelegate.details(for: content)
+        var details = try VoiceNotificationAppDelegate.details(for: content, postedAt: .now)
         XCTAssertEqual(details.clickTarget, combined)
         XCTAssertEqual(details.destination, .zed)
 
@@ -24,7 +24,7 @@ final class NotificationDestinationTests: XCTestCase {
             NotificationDetails.userInfoKey: Data("Full text".utf8),
             "voice-tmux": try JSONEncoder().encode(tmux),
         ]
-        details = try VoiceNotificationAppDelegate.details(for: content)
+        details = try VoiceNotificationAppDelegate.details(for: content, postedAt: .now)
         XCTAssertEqual(details.clickTarget, NotificationClickTarget(tmux: tmux))
         XCTAssertEqual(details.destination, .terminal)
     }
@@ -37,7 +37,7 @@ final class NotificationDestinationTests: XCTestCase {
                 NotificationDetails.userInfoKey: Data("Full text".utf8),
                 "voice-click": target,
             ]
-            let details = try VoiceNotificationAppDelegate.details(for: content)
+            let details = try VoiceNotificationAppDelegate.details(for: content, postedAt: .now)
             XCTAssertNil(details.destination)
             let presentation = NotificationDetailsPresentation(
                 openDestination: { _ in XCTFail("opened an absent target") },

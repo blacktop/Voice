@@ -81,22 +81,70 @@ final class NotificationDetailsTests: XCTestCase {
         XCTAssertEqual(category.identifier, NotificationDetails.categoryIdentifier)
         XCTAssertEqual(category.actions.map(\.identifier), [NotificationDetails.actionIdentifier])
         XCTAssertTrue(try XCTUnwrap(category.actions.first).options.contains(.foreground))
-        let content = try VoiceNotificationAppDelegate.content(for: message, target: target)
+        let postedAt = Date(timeIntervalSince1970: 1_796_000_000)
+        let content = try VoiceNotificationAppDelegate.content(
+            for: message, target: target, postedAt: postedAt)
         XCTAssertEqual(content.categoryIdentifier, category.identifier)
         XCTAssertEqual(content.body, "Short preview")
         XCTAssertEqual(content.userInfo[NotificationDetails.userInfoKey] as? Data, full)
         XCTAssertEqual(NotificationClickTarget.decode(content.userInfo), target)
-        let details = try VoiceNotificationAppDelegate.details(for: content)
+        let details = try VoiceNotificationAppDelegate.details(for: content, postedAt: postedAt)
         XCTAssertEqual(details.title, message.title)
         XCTAssertEqual(details.subtitle, message.subtitle)
         XCTAssertEqual(details.text, try NotificationDetails.text(from: full))
         XCTAssertEqual(details.clickTarget, target)
         XCTAssertEqual(details.destination, .zed)
         let legacy = NotificationMessage(title: "Old", message: "Complete body", group: "old")
-        let legacyContent = try VoiceNotificationAppDelegate.content(for: legacy, target: target)
+        let legacyContent = try VoiceNotificationAppDelegate.content(
+            for: legacy, target: target, postedAt: postedAt)
         XCTAssertEqual(
             legacyContent.userInfo[NotificationDetails.userInfoKey] as? Data,
             Data("Complete body".utf8))
+    }
+
+    @MainActor
+    func testBannerCarriesPostingTimeAndDetailsKeepSenderSubtitle() throws {
+        let posted = Date(timeIntervalSince1970: 1_796_000_000)
+        let opened = posted.addingTimeInterval(13 * 60 * 60)
+        let clock = NotificationTimestamp.clock(posted)
+        XCTAssertNotEqual(clock, NotificationTimestamp.clock(opened))
+        for (subtitle, banner) in [
+            ("Rex voice", clock + " · Rex voice"), (nil, clock), ("", clock),
+        ] {
+            let message = NotificationMessage(
+                title: "Claude · voice", subtitle: subtitle, message: "Done", group: "agent")
+            let content = try VoiceNotificationAppDelegate.content(
+                for: message, target: NotificationClickTarget(), postedAt: posted)
+            XCTAssertEqual(content.subtitle, banner)
+            let details = try VoiceNotificationAppDelegate.details(for: content, postedAt: opened)
+            XCTAssertEqual(details.subtitle, subtitle ?? "")
+            XCTAssertEqual(details.postedAt, opened)
+        }
+        // Posted before the sender's subtitle was stored: show the banner's.
+        let older = UNMutableNotificationContent()
+        older.subtitle = "tmux PBnJ:1.1 (%53)"
+        older.userInfo = [NotificationDetails.userInfoKey: Data("Full text".utf8)]
+        XCTAssertEqual(
+            try VoiceNotificationAppDelegate.details(for: older, postedAt: posted).subtitle,
+            "tmux PBnJ:1.1 (%53)")
+    }
+
+    func testPostedTimeNamesClockTimeAndAge() throws {
+        let locale = Locale(identifier: "en_GB")
+        let utc = try XCTUnwrap(TimeZone(identifier: "UTC"))
+        // Wednesday 2 December 2026, 03:14 UTC.
+        let posted = Date(timeIntervalSince1970: 1_796_181_240)
+        // ICU versions differ on zero-padding the hour, so match the digits.
+        let clock = NotificationTimestamp.clock(posted, locale: locale, timeZone: utc)
+        XCTAssertTrue(clock.contains("3:14"), clock)
+        let later = NotificationTimestamp.posted(
+            posted, now: posted.addingTimeInterval(6 * 60 * 60), locale: locale, timeZone: utc)
+        XCTAssertTrue(later.contains("Wed"), later)
+        XCTAssertTrue(later.contains("3:14"), later)
+        XCTAssertTrue(later.hasSuffix(" · 6 hours ago"), later)
+        let skewed = NotificationTimestamp.posted(
+            posted, now: posted.addingTimeInterval(-90), locale: locale, timeZone: utc)
+        XCTAssertTrue(skewed.hasSuffix(" · now"), skewed)
     }
 
     func testDetailsNeverEnterPhonePayload() throws {

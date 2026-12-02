@@ -82,9 +82,13 @@ private struct NotificationMessageHeader: View {
             VoiceAppIcon(size: 52)
 
             VStack(alignment: .leading, spacing: 4) {
-                Text("Voice")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    Text("Voice")
+                    Text(verbatim: "·")
+                    NotificationPostedTime(date: details.postedAt)
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
                 Text(verbatim: details.title)
                     .font(.title2.weight(.semibold))
                     .textSelection(.enabled)
@@ -103,6 +107,17 @@ private struct NotificationMessageHeader: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct NotificationPostedTime: View {
+    let date: Date
+
+    var body: some View {
+        TimelineView(.everyMinute) { context in
+            Text(verbatim: NotificationTimestamp.posted(date, now: context.date))
+        }
+        .help(Text("Posted \(date.formatted(date: .complete, time: .standard))"))
     }
 }
 
@@ -309,7 +324,8 @@ private func notificationPreview() -> NotificationDetailsPresentation {
             title: "Build · Voice", subtitle: "All checks passed",
             text:
                 "The build is ready. Open the project when you return, "
-                + "or listen to this message now."
+                + "or listen to this message now.",
+            postedAt: .now.addingTimeInterval(-6 * 60 * 60)
         ))
     return presentation
 }

@@ -109,17 +109,18 @@ public final class VoiceNotificationAppDelegate: NSObject, NSApplicationDelegate
             throw VoiceNotificationError(
                 "notifications are disabled; enable Voice in System Settings → Notifications")
         }
-        let content = try Self.content(for: message, target: target)
+        let content = try Self.content(for: message, target: target, postedAt: .now)
         try await center.add(
             UNNotificationRequest(identifier: message.identifier, content: content, trigger: nil))
     }
 
     static func content(
-        for message: NotificationMessage, target: NotificationClickTarget
+        for message: NotificationMessage, target: NotificationClickTarget, postedAt: Date
     ) throws -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = message.title
-        content.subtitle = message.subtitle ?? ""
+        content.subtitle = [NotificationTimestamp.clock(postedAt), message.subtitle ?? ""]
+            .filter { !$0.isEmpty }.joined(separator: " · ")
         content.body = message.message
         content.sound = .default
         content.interruptionLevel = .active
@@ -128,6 +129,7 @@ public final class VoiceNotificationAppDelegate: NSObject, NSApplicationDelegate
         content.userInfo = [
             "voice-click": try JSONEncoder().encode(target),
             NotificationDetails.userInfoKey: message.details ?? Data(message.message.utf8),
+            NotificationDetails.subtitleUserInfoKey: message.subtitle ?? "",
         ]
         return content
     }
@@ -144,7 +146,8 @@ public final class VoiceNotificationAppDelegate: NSObject, NSApplicationDelegate
         if response.actionIdentifier == NotificationDetails.actionIdentifier {
             let content = response.notification.request.content
             do {
-                await detailsHandler(try Self.details(for: content))
+                await detailsHandler(
+                    try Self.details(for: content, postedAt: response.notification.date))
             } catch {
                 await reportClickFailure(
                     error.localizedDescription, subtitle: "Could not open notification",
@@ -159,15 +162,19 @@ public final class VoiceNotificationAppDelegate: NSObject, NSApplicationDelegate
         await activate(target, identifier: response.notification.request.identifier)
     }
 
-    nonisolated static func details(for content: UNNotificationContent) throws
+    /// Notifications posted before the sender's subtitle was stored show their
+    /// banner subtitle unchanged.
+    nonisolated static func details(for content: UNNotificationContent, postedAt: Date) throws
         -> NotificationDetails
     {
         guard let data = content.userInfo[NotificationDetails.userInfoKey] as? Data else {
             throw VoiceNotificationError("the full notification text is unavailable")
         }
         return NotificationDetails(
-            title: content.title, subtitle: content.subtitle,
-            text: try NotificationDetails.text(from: data),
+            title: content.title,
+            subtitle: content.userInfo[NotificationDetails.subtitleUserInfoKey] as? String
+                ?? content.subtitle,
+            text: try NotificationDetails.text(from: data), postedAt: postedAt,
             clickTarget: NotificationClickTarget.decode(content.userInfo))
     }
 

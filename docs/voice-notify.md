@@ -34,6 +34,14 @@ For persistent alerts, open **System Settings → Notifications → Voice → Al
 Style → Persistent**. The first notification request asks for permission.
 Sending the same `--group` again replaces that group's notification.
 
+Voice stamps each notification with the time it was posted, so a stack of alerts
+left overnight still shows when each one arrived. The subtitle starts with the
+clock time, as in `3:14 AM · Tests finished`; callers do not pass it. A
+replacement in the same `--group` carries its own time. The Details window
+shows the weekday, date and time with the notification's age, such as
+`Wed, Dec 2 at 3:14 AM · 6 hours ago`, and the age updates while the window is
+open. Phone push is unchanged; the ntfy app shows its own delivery time.
+
 Choose **Details…** from a notification's actions to open its complete text in
 a resizable Voice window. Large messages have page controls; Copy and Speak
 still use the complete text. macOS may place the action in the notification's
