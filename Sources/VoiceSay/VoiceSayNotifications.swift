@@ -23,7 +23,6 @@ struct VoiceSayNotificationOptions: ParsableArguments {
     var notifyRexBlock: String?
     @Option(help: "Local Rex Unix socket (default: REX_SERVER).", completion: .file())
     var notifyRexServer: String?
-    @Option(help: "Full local Rex client ID.") var notifyRexClient: String?
     @Flag(help: "Omit the notification's native Rex click target.") var notifyNoRex = false
     @Flag(help: "Also send the notification through ntfy.") var notifyPush = false
 
@@ -35,9 +34,7 @@ struct VoiceSayNotificationOptions: ParsableArguments {
         if notifyPane != nil, notifyNoPane {
             throw ValidationError("choose --notify-pane or --notify-no-pane")
         }
-        let explicitRex =
-            notifyRexSession != nil || notifyRexBlock != nil
-            || notifyRexServer != nil || notifyRexClient != nil
+        let explicitRex = notifyRexSession != nil || notifyRexBlock != nil || notifyRexServer != nil
         if explicitRex, notifyNoRex {
             throw ValidationError("choose a Rex target or --notify-no-rex")
         }
@@ -50,7 +47,7 @@ struct VoiceSayNotificationOptions: ParsableArguments {
                 || notifyGroup != nil || notifyPane != nil || notifyNoPane
                 || notifyTmuxSocket != nil || notifyZedProject != nil || notifyPush
                 || notifyRexSession != nil || notifyRexBlock != nil || notifyRexServer != nil
-                || notifyRexClient != nil || notifyNoRex
+                || notifyNoRex
         {
             throw ValidationError("notification options require --notify")
         }
@@ -74,7 +71,7 @@ struct VoiceSayNotificationOptions: ParsableArguments {
         return try NotificationContext(
             pane: notifyPane, noPane: notifyNoPane, tmuxSocket: notifyTmuxSocket,
             zedProject: notifyZedProject, rexSession: notifyRexSession, rexBlock: notifyRexBlock,
-            rexServer: notifyRexServer, rexClient: notifyRexClient, noRex: notifyNoRex,
+            rexServer: notifyRexServer, noRex: notifyNoRex,
             push: notifyPush, environment: environment)
     }
 

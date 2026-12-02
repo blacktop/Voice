@@ -37,8 +37,7 @@ final class RexNotificationTests: XCTestCase {
         XCTAssertEqual(
             automatic.inheritedRex,
             try InheritedRexBlock(
-                session: fixture.session, block: fixture.block, server: fixture.context.server,
-                client: nil))
+                session: fixture.session, block: fixture.block, server: fixture.context.server))
         XCTAssertNil(automatic.pane)
         let nested = environment.merging(["TMUX_PANE": "%8", "TMUX": "/tmp/tmux,42,0"]) { _, new in
             new
@@ -116,7 +115,7 @@ final class RexNotificationTests: XCTestCase {
         let fixture = try RexFixture()
         let server = try RexTestServer(fixture: fixture)
         let inherited = try InheritedRexBlock(
-            session: nil, block: fixture.block, server: fixture.context.server, client: nil)
+            session: nil, block: fixture.block, server: fixture.context.server)
         // The fake block's terminal process is 30.
         let parents: [Int32: Int32] = [100: 90, 90: 30, 30: 1, 200: 1, 400: 401, 401: 400]
         func confirm(_ pid: Int32) async throws -> RexNotificationContext? {
@@ -195,22 +194,39 @@ final class RexNotificationTests: XCTestCase {
         let other = fixture.client(otherID, pid: 51, sessions: [])
         XCTAssertEqual(
             try RexNotification.selectClient(
-                [first, other], context: fixture.context, localPIDs: [50, 51], uid: getuid()), first
-        )
+                [first, other], session: fixture.session, localPIDs: [50, 51], uid: getuid()),
+            first)
         let attached = fixture.client(otherID, pid: 51, sessions: [fixture.session])
         XCTAssertThrowsError(
             try RexNotification.selectClient(
-                [first, attached], context: fixture.context, localPIDs: [50, 51], uid: getuid()))
-        let explicit = try RexNotificationContext(
-            session: fixture.session, block: fixture.block, server: fixture.context.server,
-            client: otherID)
+                [first, attached], session: fixture.session, localPIDs: [50, 51], uid: getuid()))
         XCTAssertEqual(
             try RexNotification.selectClient(
-                [first, attached], context: explicit, localPIDs: [50, 51], uid: getuid()), attached)
+                [first, attached], session: fixture.session, pinned: otherID,
+                localPIDs: [50, 51], uid: getuid()),
+            attached)
         let remote = fixture.client(otherID, pid: 51, sessions: [fixture.session], transport: "tcp")
         XCTAssertThrowsError(
             try RexNotification.selectClient(
-                [remote], context: fixture.context, localPIDs: [51], uid: getuid()))
+                [remote], session: fixture.session, localPIDs: [51], uid: getuid()))
+    }
+
+    /// Notification Center keeps notifications posted by earlier versions, whose
+    /// targets also pinned a Rex client and the server's instance and process.
+    func testEarlierTargetsDecodeWithoutTheirPins() throws {
+        let fixture = try RexFixture()
+        let earlier: [String: Any] = [
+            "context": [
+                "session": fixture.session, "block": fixture.block,
+                "server": fixture.context.server, "client": fixture.clientID,
+            ],
+            "hostID": fixture.hostID.uuidString,
+            "instanceID": UUID().uuidString,
+            "serverProcess": ["pid": 42, "startSeconds": 100, "startMicroseconds": 1],
+        ]
+        let data = try JSONSerialization.data(withJSONObject: earlier)
+        XCTAssertEqual(
+            try JSONDecoder().decode(RexNotificationTarget.self, from: data), fixture.target)
     }
 
     @MainActor

@@ -22,11 +22,9 @@ public struct NotificationContext: Sendable {
     public init(
         pane: String?, noPane: Bool, tmuxSocket: String?, zedProject: String? = nil,
         rexSession: String? = nil, rexBlock: String? = nil, rexServer: String? = nil,
-        rexClient: String? = nil, noRex: Bool = false, push: Bool,
-        environment: [String: String]
+        noRex: Bool = false, push: Bool, environment: [String: String]
     ) throws {
-        let explicitRex =
-            rexSession != nil || rexBlock != nil || rexServer != nil || rexClient != nil
+        let explicitRex = rexSession != nil || rexBlock != nil || rexServer != nil
         if explicitRex, noRex {
             throw VoiceNotificationError("choose a Rex target or --no-rex")
         }
@@ -40,13 +38,13 @@ public struct NotificationContext: Sendable {
         let inheritedRex =
             wantsRex
             ? try InheritedRexBlock.resolve(
-                session: rexSession, block: rexBlock, server: rexServer, client: rexClient,
-                environment: environment) : nil
+                session: rexSession, block: rexBlock, server: rexServer, environment: environment)
+            : nil
         let rex =
             wantsRex && inheritedRex == nil
             ? try RexNotificationContext.resolve(
-                session: rexSession, block: rexBlock, server: rexServer, client: rexClient,
-                environment: environment) : nil
+                session: rexSession, block: rexBlock, server: rexServer, environment: environment)
+            : nil
         self.pane = pane
         self.rex = rex
         self.inheritedRex = inheritedRex

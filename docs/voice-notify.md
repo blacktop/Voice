@@ -112,10 +112,9 @@ voice-notify --title "Build · Voice" --message "Ready for review." \
 ```
 
 For an explicit target, use `--rex-session`, `--rex-block`, and optionally
-`--rex-server` and `--rex-client`. Session, block, and client values must be
-full Rex IDs, not labels or suffixes. `--rex-server` accepts a local Unix socket
-path or `unix:///…` URL and defaults to `REX_SERVER`, then the local Mac server
-socket. `--rex-client` defaults to `REX_CLIENT` when supplied. Remote server
+`--rex-server`. Session and block values must be full Rex IDs, not labels or
+suffixes. `--rex-server` accepts a local Unix socket path or `unix:///…` URL and
+defaults to `REX_SERVER`, then the local Mac server socket. Remote server
 addresses are not supported in this version.
 
 ```fish
@@ -134,12 +133,13 @@ click still works after Rex restarts or updates itself, or after the block's
 tab moves to another session. Voice focuses the block and asks one connected
 Rex Mac client to show it. If the block has closed, Rex shows the block's last
 session instead and Voice reports that the block is gone. Voice refuses a
-different Rex host, a server that restarts during the click, or ambiguous
-local clients.
-Use a full `--rex-client` ID from `rex client ls --json` when more than one local
-app matches. The Rex app must be running and connected; Voice does not start or
-reconfigure servers, create panes, or send terminal input. Both the notification
-body and **Open in Rex** in Details use this route.
+different Rex host or a server that restarts during the click.
+Voice picks the Rex app at click time, because a Rex app gets a new client ID
+each time it starts. It prefers an app already showing the block's session and
+refuses to choose between two that match equally. The Rex app must be running
+and connected; Voice does not start or reconfigure servers, create panes, or
+send terminal input. Both the notification body and **Open in Rex** in Details
+use this route.
 Rex must also allow client actions: turn on **Remote Control** in its
 **Settings → Rex Server** panel. If it is off, Voice reports Rex's refusal.
 
@@ -185,8 +185,8 @@ and the command waits for its result after releasing the lock. Use
 `--notify-title`, `--notify-subtitle`, `--notify-message`, `--notify-group`,
 `--notify-pane`, `--notify-no-pane`, `--notify-tmux-socket`, and
 `--notify-zed-project` to override the notification fields. The corresponding
-`--notify-rex-session`, `--notify-rex-block`, `--notify-rex-server`,
-`--notify-rex-client`, and `--notify-no-rex` options control native Rex targets.
+`--notify-rex-session`, `--notify-rex-block`, `--notify-rex-server`, and
+`--notify-no-rex` options control native Rex targets.
 A delivery failure
 is printed without interrupting speech, then the command exits nonzero.
 

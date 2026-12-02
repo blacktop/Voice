@@ -51,8 +51,8 @@ the insertion account does not contain text read from the destination field.
 
 Voice does not inspect shell startup files or unrelated credentials. The
 notification CLIs read only their explicit `VOICE_NOTIFY_NTFY_*` overrides and
-the `TMUX`/`TMUX_PANE` and `REX_SESSION`/`REX_BLOCK`/`REX_SERVER`/`REX_CLIENT`
-context needed for click handling. The MLX downloader uses
+the `TMUX`/`TMUX_PANE` and `REX_SESSION`/`REX_BLOCK`/`REX_SERVER` context
+needed for click handling. The MLX downloader uses
 public Hugging Face infrastructure,
 including storage and CDN endpoints, with no bearer token and an app-specific
 Application Support model store that is excluded from backups. Qwen and Granite

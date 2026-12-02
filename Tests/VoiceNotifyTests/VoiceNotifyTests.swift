@@ -99,7 +99,6 @@ final class VoiceNotifyTests: XCTestCase {
         for flags in [
             explicit + ["--pane", "%3"], explicit + ["--no-rex"],
             ["--rex-session", "short", "--rex-block", block],
-            explicit + ["--rex-client", "ambiguous-label"],
         ] {
             XCTAssertThrowsError(try PostNotification.parse(required + flags)) {
                 XCTAssertEqual(VoiceNotify.exitCode(for: $0).rawValue, 64)

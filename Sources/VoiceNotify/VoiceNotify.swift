@@ -37,8 +37,6 @@ struct PostNotification: AsyncParsableCommand {
         help: "Local Rex Unix socket path or unix URL; defaults to REX_SERVER.", completion: .file()
     )
     var rexServer: String?
-    @Option(help: "Full local Rex client ID, when more than one Mac client is connected.")
-    var rexClient: String?
     @Flag(help: "Do not attach a native Rex click target.") var noRex = false
     @Flag(help: "Also publish through the configured ntfy server.") var push = false
 
@@ -57,9 +55,8 @@ struct PostNotification: AsyncParsableCommand {
     private func makeContext(environment: [String: String]) throws -> NotificationContext {
         try NotificationContext(
             pane: pane, noPane: noPane, tmuxSocket: tmuxSocket, zedProject: zedProject,
-            rexSession: rexSession, rexBlock: rexBlock, rexServer: rexServer, rexClient: rexClient,
-            noRex: noRex, push: push,
-            environment: environment)
+            rexSession: rexSession, rexBlock: rexBlock, rexServer: rexServer, noRex: noRex,
+            push: push, environment: environment)
     }
 
     private func notification(from context: NotificationContext, details: Data?) throws

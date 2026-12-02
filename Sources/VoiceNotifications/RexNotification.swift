@@ -8,15 +8,11 @@ public struct RexNotificationContext: Codable, Sendable, Equatable {
     public let session: String
     public let block: String
     public let server: String
-    public let client: String?
 
-    public init(session: String, block: String, server: String? = nil, client: String? = nil)
-        throws
-    {
+    public init(session: String, block: String, server: String? = nil) throws {
         self.session = try Self.identifier(session, kind: "session")
         self.block = try Self.identifier(block, kind: "block")
         self.server = try Self.socketPath(server ?? Self.defaultServer)
-        self.client = try client.map { try Self.identifier($0, kind: "client") }
     }
 
     static var defaultServer: String {
@@ -24,7 +20,7 @@ public struct RexNotificationContext: Codable, Sendable, Equatable {
     }
 
     public func validate() throws {
-        let normalized = try Self(session: session, block: block, server: server, client: client)
+        let normalized = try Self(session: session, block: block, server: server)
         guard normalized == self else {
             throw VoiceNotificationError("Rex target IDs and socket must use their canonical form")
         }
@@ -33,18 +29,16 @@ public struct RexNotificationContext: Codable, Sendable, Equatable {
     /// The target the options name. A block from REX_BLOCK is an
     /// `InheritedRexBlock` instead, because Rex must confirm it.
     static func resolve(
-        session: String?, block: String?, server: String?, client: String?,
-        environment: [String: String]
+        session: String?, block: String?, server: String?, environment: [String: String]
     ) throws -> Self? {
         let session = session ?? environment["REX_SESSION"]
-        guard session != nil || block != nil || server != nil || client != nil else { return nil }
+        guard session != nil || block != nil || server != nil else { return nil }
         guard let session, let block else {
             throw VoiceNotificationError(
                 "a Rex target requires both a full session ID and block ID")
         }
         return try Self(
-            session: session, block: block, server: server ?? environment["REX_SERVER"],
-            client: client ?? environment["REX_CLIENT"])
+            session: session, block: block, server: server ?? environment["REX_SERVER"])
     }
 
     static func identifier(_ value: String, kind: String) throws -> String {
@@ -85,27 +79,23 @@ struct InheritedRexBlock: Sendable, Equatable {
     let session: String?
     let block: String
     let server: String
-    let client: String?
 
-    init(session: String?, block: String, server: String?, client: String?) throws {
+    init(session: String?, block: String, server: String?) throws {
         self.session = try session.map {
             try RexNotificationContext.identifier($0, kind: "session")
         }
         self.block = try RexNotificationContext.identifier(block, kind: "block")
         self.server = try RexNotificationContext.socketPath(
             server ?? RexNotificationContext.defaultServer)
-        self.client = try client.map { try RexNotificationContext.identifier($0, kind: "client") }
     }
 
     static func resolve(
-        session: String?, block: String?, server: String?, client: String?,
-        environment: [String: String]
+        session: String?, block: String?, server: String?, environment: [String: String]
     ) throws -> Self? {
         guard block == nil, let inherited = environment["REX_BLOCK"] else { return nil }
         return try Self(
             session: session ?? environment["REX_SESSION"], block: inherited,
-            server: server ?? environment["REX_SERVER"],
-            client: client ?? environment["REX_CLIENT"])
+            server: server ?? environment["REX_SERVER"])
     }
 }
 
@@ -192,8 +182,7 @@ enum RexNotification {
             throw VoiceNotificationError("the original Rex block is missing or detached")
         }
         let context = try RexNotificationContext(
-            session: session, block: inherited.block, server: inherited.server,
-            client: inherited.client)
+            session: session, block: inherited.block, server: inherited.server)
         return try await runsInBlock(context, pid: pid, control: control, parent: parent)
             ? context : nil
     }
@@ -269,7 +258,8 @@ enum RexNotification {
         let (context, isOpen) = try await current(target.context, control: control)
         let clients: RexClientList = try await control.call(.clients, RexClientListArguments())
         let client = try selectClient(
-            clients.clients, context: context, localPIDs: localApplicationPIDs, uid: getuid())
+            clients.clients, session: context.session, localPIDs: localApplicationPIDs,
+            uid: getuid())
         guard let pid = client.principal.pid, let application = process(pid) else {
             throw VoiceNotificationError("the selected Rex app is no longer running")
         }
@@ -281,14 +271,11 @@ enum RexNotification {
                 .focusBlock, RexFocusArguments(sessionID: context.session, blockID: context.block))
             window = try await selectedWindow(context, control: control)
         }
-        let pinnedClient = try RexNotificationContext(
-            session: context.session, block: context.block, server: context.server,
-            client: client.clientID)
         let currentClients: RexClientList = try await control.call(
             .clients, RexClientListArguments())
         _ = try selectClient(
-            currentClients.clients, context: pinnedClient, localPIDs: [application.pid],
-            uid: getuid())
+            currentClients.clients, session: context.session, pinned: client.clientID,
+            localPIDs: [application.pid], uid: getuid())
         try verify(running, process: process)
         let performed: RexPerformed = try await control.call(
             .showSession,
@@ -314,8 +301,7 @@ enum RexNotification {
     {
         if let session = try await find(context.block, scope: context.block, control: control) {
             let moved = try RexNotificationContext(
-                session: session, block: context.block, server: context.server,
-                client: context.client)
+                session: session, block: context.block, server: context.server)
             return (moved, true)
         }
         do {
@@ -329,8 +315,11 @@ enum RexNotification {
         return (context, false)
     }
 
+    /// The one local Rex app to show `session`, preferring apps already showing
+    /// it. A click pins the app it chose, so a recheck finds that app again.
     static func selectClient(
-        _ clients: [RexClient], context: RexNotificationContext, localPIDs: Set<Int32>, uid: UInt32
+        _ clients: [RexClient], session: String, pinned: String? = nil, localPIDs: Set<Int32>,
+        uid: UInt32
     ) throws -> RexClient {
         let eligible = clients.filter {
             $0.info?.kind == "app" && $0.info?.platform == "macos"
@@ -341,17 +330,17 @@ enum RexNotification {
                     == $0.clientID
         }
         let candidates: [RexClient]
-        if let requested = context.client {
-            candidates = eligible.filter { $0.clientID == requested }
+        if let pinned {
+            candidates = eligible.filter { $0.clientID == pinned }
         } else {
-            let attached = eligible.filter { $0.sessionIDs?.contains(context.session) == true }
+            let attached = eligible.filter { $0.sessionIDs?.contains(session) == true }
             candidates = attached.isEmpty ? eligible : attached
         }
         guard candidates.count == 1, let client = candidates.first else {
             throw VoiceNotificationError(
                 candidates.isEmpty
                     ? "open the original Rex session in the Rex app on this Mac"
-                    : "multiple local Rex clients match; pass --rex-client with a full client ID")
+                    : "more than one Rex app on this Mac could open the notification")
         }
         return client
     }
