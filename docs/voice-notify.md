@@ -95,9 +95,14 @@ saw the alert.
 ## Native Rex sessions
 
 Inside a local Rex terminal, Voice can attach the session and block identified
-by `REX_SESSION` and `REX_BLOCK`. An existing tmux pane, explicit tmux socket,
-or explicit Zed project keeps priority. Use `--no-pane` when you want the native Rex destination even
-if the shell inherited tmux context:
+by `REX_SESSION` and `REX_BLOCK`. It uses `REX_BLOCK` only when the command runs
+under that block's terminal process: a daemon or tmux server started in a Rex
+block keeps the block's variables after it stops running there, so its
+notifications get no Rex target. If Rex cannot answer that check, Voice keeps
+the target and reports the Rex error when it posts. An existing tmux pane,
+explicit tmux socket, or explicit Zed project keeps priority. Use `--no-pane`
+when you want the native Rex destination even if the shell inherited tmux
+context:
 
 ```fish
 voice-notify --title "Build · Voice" --message "Ready for review." \

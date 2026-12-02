@@ -140,6 +140,41 @@ enum RexNotification {
             serverProcess: identity)
     }
 
+    /// Whether this process runs under the block's terminal process, or nil when
+    /// Rex cannot say. Posting captures the target through the same server, so
+    /// it reports that Rex failure instead.
+    static func runsInBlock(_ context: RexNotificationContext) async -> Bool? {
+        guard let control = try? RexControl(socket: context.server) else { return nil }
+        return try? await runsInBlock(
+            context, pid: getpid(), control: control, parent: parentProcess)
+    }
+
+    static func runsInBlock(
+        _ context: RexNotificationContext, pid: Int32, control: RexControl,
+        parent: (Int32) -> Int32?
+    ) async throws -> Bool {
+        let process: RexBlockProcess = try await control.call(
+            .blockMethod,
+            RexBlockProcessArguments(sessionID: context.session, blockID: context.block))
+        let root = process.child.pid
+        guard root > 1 else { return false }
+        var current = pid
+        // The step limit bounds a cyclic or inconsistent process table.
+        for _ in 0..<64 {
+            if current == root { return true }
+            guard current > 1, let next = parent(current) else { return false }
+            current = next
+        }
+        return false
+    }
+
+    private static func parentProcess(_ pid: Int32) -> Int32? {
+        var info = proc_bsdshortinfo()
+        let size = Int32(MemoryLayout.size(ofValue: info))
+        guard proc_pidinfo(pid, PROC_PIDT_SHORTBSDINFO, 0, &info, size) == size else { return nil }
+        return Int32(exactly: info.pbsi_ppid)
+    }
+
     @MainActor
     static func activate(_ target: RexNotificationTarget) async throws {
         let applications = NSRunningApplication.runningApplications(
@@ -284,6 +319,7 @@ enum RexMethod: String, Sendable {
     case focusBlock = "session.focus_block"
     case view = "session.view"
     case showSession = "client.perform"
+    case blockMethod = "block.method"
 }
 
 struct RexControl: Sendable {
@@ -326,6 +362,23 @@ private struct RexFocusArguments: Encodable, Sendable {
         case sessionID = "session_id"
         case blockID = "block_id"
     }
+}
+
+/// Asks only for the block's `process` method, which reports its terminal process.
+private struct RexBlockProcessArguments: Encodable, Sendable {
+    let sessionID: String
+    let blockID: String
+    let method = "process"
+    enum CodingKeys: String, CodingKey {
+        case sessionID = "session_id"
+        case blockID = "block_id"
+        case method
+    }
+}
+
+private struct RexBlockProcess: Decodable, Sendable {
+    struct Child: Decodable, Sendable { let pid: Int32 }
+    let child: Child
 }
 
 private struct RexResolveArguments: Encodable, Sendable {

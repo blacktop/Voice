@@ -64,12 +64,23 @@ struct VoiceSayNotificationOptions: ParsableArguments {
     func message(previewParts: some Collection<String>, environment: [String: String]) throws
         -> NotificationMessage?
     {
+        try context(environment: environment).map {
+            try message(context: $0, previewParts: previewParts)
+        }
+    }
+
+    func context(environment: [String: String]) throws -> NotificationContext? {
         guard notify else { return nil }
-        let context = try NotificationContext(
+        return try NotificationContext(
             pane: notifyPane, noPane: notifyNoPane, tmuxSocket: notifyTmuxSocket,
             zedProject: notifyZedProject, rexSession: notifyRexSession, rexBlock: notifyRexBlock,
             rexServer: notifyRexServer, rexClient: notifyRexClient, noRex: notifyNoRex,
             push: notifyPush, environment: environment)
+    }
+
+    func message(context: NotificationContext, previewParts: some Collection<String>) throws
+        -> NotificationMessage
+    {
         let preview = notifyMessage ?? NotificationMessage.preview(parts: previewParts)
         let details = try NotificationDetails.encodeIfFits(parts: previewParts)
         return try context.message(

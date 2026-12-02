@@ -291,11 +291,13 @@ struct VoiceSay: AsyncParsableCommand {
             speed: speed,
             volume: volume
         )
+        let context = try await notification.context(
+            environment: ProcessInfo.processInfo.environment)?.confirmingInheritedRex()
         try await Self.speak(
             blocks, options: options, narration: narration, quiet: quiet, wait: wait,
-            notification: try notification.message(
-                previewParts: blocks.lazy.map(\.text),
-                environment: ProcessInfo.processInfo.environment)
+            notification: try context.map {
+                try notification.message(context: $0, previewParts: blocks.lazy.map(\.text))
+            }
         )
     }
 

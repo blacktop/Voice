@@ -51,12 +51,21 @@ struct PostNotification: AsyncParsableCommand {
     func makeMessage(environment: [String: String], details: Data? = nil) throws
         -> NotificationMessage
     {
+        try notification(from: makeContext(environment: environment), details: details)
+    }
+
+    private func makeContext(environment: [String: String]) throws -> NotificationContext {
         try NotificationContext(
             pane: pane, noPane: noPane, tmuxSocket: tmuxSocket, zedProject: zedProject,
             rexSession: rexSession, rexBlock: rexBlock, rexServer: rexServer, rexClient: rexClient,
             noRex: noRex, push: push,
-            environment: environment
-        ).message(
+            environment: environment)
+    }
+
+    private func notification(from context: NotificationContext, details: Data?) throws
+        -> NotificationMessage
+    {
+        try context.message(
             title: title, subtitle: subtitle, message: message, group: group, details: details)
     }
 
@@ -64,8 +73,9 @@ struct PostNotification: AsyncParsableCommand {
         let details = detailsStdin ? try await NotificationDetailsInput.read() : nil
         let message: NotificationMessage
         do {
-            message = try makeMessage(
-                environment: ProcessInfo.processInfo.environment, details: details)
+            let context = try await makeContext(environment: ProcessInfo.processInfo.environment)
+                .confirmingInheritedRex()
+            message = try notification(from: context, details: details)
         } catch { throw ValidationError(error.localizedDescription) }
         try await NotificationClient.send(.post(message)).check()
     }

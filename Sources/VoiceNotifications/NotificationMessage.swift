@@ -9,7 +9,9 @@ public struct VoiceNotificationError: LocalizedError, Sendable {
 /// Shared CLI context; constructing it never reads unrelated shell settings.
 public struct NotificationContext: Sendable {
     public let pane: String?
-    public let rex: RexNotificationContext?
+    public private(set) var rex: RexNotificationContext?
+    /// No --rex-block option was given, so a Rex block came from REX_BLOCK.
+    private let rexBlockInherited: Bool
     private let tmuxSocket: String?
     private let zedProject: String?
     private let push: Bool
@@ -38,6 +40,7 @@ public struct NotificationContext: Sendable {
                 environment: environment) : nil
         self.pane = pane
         self.rex = rex
+        rexBlockInherited = rexBlock == nil
         self.tmuxSocket =
             rex == nil
             ? TmuxNotificationContext.socket(explicit: tmuxSocket, environment: environment) : nil
@@ -49,6 +52,22 @@ public struct NotificationContext: Sendable {
                 server: environment["VOICE_NOTIFY_NTFY_SERVER"],
                 topic: environment["VOICE_NOTIFY_NTFY_TOPIC"],
                 token: environment["VOICE_NOTIFY_NTFY_TOKEN"]) : nil
+    }
+
+    /// Drops a Rex target named by REX_BLOCK unless this process runs in that
+    /// block. A daemon or tmux server started in a Rex block keeps the block's
+    /// variables after it stops running there.
+    public func confirmingInheritedRex() async -> Self {
+        await confirmingInheritedRex { await RexNotification.runsInBlock($0) }
+    }
+
+    func confirmingInheritedRex(runsInBlock: (RexNotificationContext) async -> Bool?) async
+        -> Self
+    {
+        guard rexBlockInherited, let rex, await runsInBlock(rex) == false else { return self }
+        var confirmed = self
+        confirmed.rex = nil
+        return confirmed
     }
 
     public func message(

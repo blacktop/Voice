@@ -73,6 +73,53 @@ final class RexNotificationTests: XCTestCase {
                 environment: ["REX_SESSION": fixture.session]))
     }
 
+    func testInheritedBlockIsKeptOnlyWhenThisProcessRunsInIt() async throws {
+        let fixture = try RexFixture()
+        let inherited = try NotificationContext(
+            pane: nil, noPane: false, tmuxSocket: nil, push: false,
+            environment: fixture.environment)
+        let elsewhere = await inherited.confirmingInheritedRex { _ in false }
+        XCTAssertNil(elsewhere.rex)
+        let inBlock = await inherited.confirmingInheritedRex { _ in true }
+        XCTAssertEqual(inBlock.rex, fixture.context)
+        // Posting reports a Rex failure while capturing the target.
+        let unanswered = await inherited.confirmingInheritedRex { _ in nil }
+        XCTAssertEqual(unanswered.rex, fixture.context)
+        let explicit = try NotificationContext(
+            pane: nil, noPane: false, tmuxSocket: nil, rexSession: fixture.session,
+            rexBlock: fixture.block, rexServer: fixture.context.server, push: false,
+            environment: [:])
+        let named = await explicit.confirmingInheritedRex { _ in
+            XCTFail("checked a block passed as an option")
+            return false
+        }
+        XCTAssertEqual(named.rex, fixture.context)
+    }
+
+    func testBlockProcessMustBeAnAncestor() async throws {
+        let fixture = try RexFixture()
+        let server = try RexTestServer(fixture: fixture)
+        // The fake block's terminal process is 30.
+        let parents: [Int32: Int32] = [100: 90, 90: 30, 30: 1, 200: 1, 400: 401, 401: 400]
+        func runs(_ pid: Int32) async throws -> Bool {
+            try await RexNotification.runsInBlock(
+                fixture.context, pid: pid, control: server.control, parent: { parents[$0] })
+        }
+        let underBlock = try await runs(100)
+        XCTAssertTrue(underBlock)
+        let calls = await server.calls
+        let call = try XCTUnwrap(calls.first)
+        XCTAssertEqual(call.method, .blockMethod)
+        XCTAssertEqual(
+            try JSONSerialization.jsonObject(with: call.arguments) as? [String: String],
+            ["session_id": fixture.session, "block_id": fixture.block, "method": "process"])
+        // Reaching launchd, an unreadable parent, or a cycle never matches.
+        for pid: Int32 in [200, 300, 400] {
+            let matched = try await runs(pid)
+            XCTAssertFalse(matched, "\(pid)")
+        }
+    }
+
     @MainActor
     func testRexRPCAndDetailsKeepTheTargetLocal() throws {
         let fixture = try RexFixture()
@@ -358,6 +405,7 @@ private actor RexTestServer {
                 "windows": [["window_id": window, "focused_block_id": fixture.block]],
             ],
             .showSession: ["performed_by": fixture.clientID],
+            .blockMethod: ["child": ["pid": 30, "name": "login"]],
         ]
         responses = try objects.mapValues { try JSONSerialization.data(withJSONObject: $0) }
         refreshedClients = try clientPIDAfterRefresh.map {
