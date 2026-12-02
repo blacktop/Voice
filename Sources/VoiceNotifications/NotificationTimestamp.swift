@@ -23,7 +23,9 @@ public enum NotificationTimestamp {
         age.locale = locale
         age.unitsStyle = .full
         age.dateTimeStyle = .named
-        // A clock adjusted after posting must not describe the past as the future.
-        return absolute + " · " + age.localizedString(for: min(date, now), relativeTo: now)
+        // The age changes once a minute, so its first minute reads "now", as does a
+        // clock adjusted after posting: the past is never described as the future.
+        let shown = now.timeIntervalSince(date) < 60 ? now : date
+        return absolute + " · " + age.localizedString(for: shown, relativeTo: now)
     }
 }

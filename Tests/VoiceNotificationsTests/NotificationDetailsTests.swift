@@ -142,6 +142,12 @@ final class NotificationDetailsTests: XCTestCase {
         XCTAssertTrue(later.contains("Wed"), later)
         XCTAssertTrue(later.contains("3:14"), later)
         XCTAssertTrue(later.hasSuffix(" · 6 hours ago"), later)
+        let fresh = NotificationTimestamp.posted(
+            posted, now: posted.addingTimeInterval(25), locale: locale, timeZone: utc)
+        XCTAssertTrue(fresh.hasSuffix(" · now"), fresh)
+        let minute = NotificationTimestamp.posted(
+            posted, now: posted.addingTimeInterval(90), locale: locale, timeZone: utc)
+        XCTAssertTrue(minute.hasSuffix(" · 1 minute ago"), minute)
         let skewed = NotificationTimestamp.posted(
             posted, now: posted.addingTimeInterval(-90), locale: locale, timeZone: utc)
         XCTAssertTrue(skewed.hasSuffix(" · now"), skewed)

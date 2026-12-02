@@ -86,14 +86,16 @@ private struct NotificationDetailsView: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.top, 20)
+            .padding(.top, 12)
             .padding(.bottom, 16)
             .safeAreaBar(edge: .bottom) {
                 NotificationPlaybackControls(
                     presentation: presentation, text: details.text
                 )
+                // The gap above matches the header's; the bottom edge nears the side margins.
                 .padding(.horizontal, 24)
-                .padding(.vertical, 14)
+                .padding(.top, 2)
+                .padding(.bottom, 20)
             }
             .frame(minWidth: 500)
             .background(Color(nsColor: .windowBackgroundColor))
@@ -110,13 +112,10 @@ private struct NotificationMessageHeader: View {
             VoiceAppIcon(size: 52)
 
             VStack(alignment: .leading, spacing: 4) {
-                HStack(spacing: 6) {
-                    Text("Voice")
-                    Text(verbatim: "·")
-                    NotificationPostedTime(date: details.postedAt)
-                }
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.secondary)
+                NotificationPostedTime(date: details.postedAt)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
                 Text(verbatim: details.title)
                     .font(.title2.weight(.semibold))
                     .textSelection(.enabled)
@@ -142,7 +141,8 @@ private struct NotificationPostedTime: View {
     let date: Date
 
     var body: some View {
-        TimelineView(.everyMinute) { context in
+        // Ticks on the notification's own minute, so each age is exact.
+        TimelineView(.periodic(from: date, by: 60)) { context in
             Text(verbatim: NotificationTimestamp.posted(date, now: context.date))
         }
         .help(Text("Posted \(date.formatted(date: .complete, time: .standard))"))
@@ -173,6 +173,7 @@ private struct NotificationDestinationButton: View {
             }
         }
         .buttonStyle(.glass)
+        .controlSize(.large)
         .disabled(presentation.isOpeningDestination)
         .fixedSize()
         .help("Go to this notification's project or terminal pane")
@@ -259,8 +260,11 @@ private struct NotificationPlaybackControls: View {
     var body: some View {
         GlassEffectContainer(spacing: 8) {
             HStack(spacing: 10) {
-                NotificationPlaybackStatus(
-                    phase: presentation.phase, voice: presentation.playbackVoice)
+                if presentation.isActive {
+                    NotificationPlaybackStatus(
+                        isPreparing: presentation.phase == .preparing,
+                        voice: presentation.playbackVoice)
+                }
                 Spacer(minLength: 8)
 
                 Button("Copy", systemImage: "doc.on.doc") {
@@ -295,35 +299,36 @@ private struct NotificationPlaybackControls: View {
                         Image(systemName: "ellipsis")
                             .frame(width: 16)
                     }
-                    .menuStyle(.borderlessButton)
+                    .menuStyle(.button)
+                    .buttonStyle(.glass)
+                    .buttonBorderShape(.circle)
                     .menuIndicator(.hidden)
                     .fixedSize()
-                    .padding(.horizontal, 5)
                     .accessibilityLabel("More playback options")
                     .help("Choose another voice")
                 }
             }
+            // Reserves the status's height, so starting playback does not move the text.
+            .frame(minHeight: NotificationPlaybackStatus.iconSize)
             .controlSize(.large)
         }
     }
 }
 
+/// Shown only while audio is preparing or playing; the Speak button covers idle.
 private struct NotificationPlaybackStatus: View {
+    static let iconSize: CGFloat = 30
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    let phase: NotificationReplayPhase
+    let isPreparing: Bool
     let voice: NotificationReplayVoice
 
     private var title: String {
-        switch phase {
-        case .idle: "Ready to speak"
-        case .preparing: "Preparing audio…"
-        case .speaking: voice == .system ? "Reading with macOS…" : "Speaking…"
-        }
+        if isPreparing { return "Preparing audio…" }
+        return voice == .system ? "Reading with macOS…" : "Speaking…"
     }
 
     private var detail: String {
-        if phase == .idle { return "Read this message aloud" }
-        return switch voice {
+        switch voice {
         case .system: "macOS default voice"
         case .appleSpeech: "Apple Speech voice"
         case .selected: "Voice selected in Settings"
@@ -333,17 +338,16 @@ private struct NotificationPlaybackStatus: View {
     var body: some View {
         HStack(spacing: 9) {
             Group {
-                if phase == .preparing {
+                if isPreparing {
                     ProgressView().controlSize(.small)
                 } else {
-                    Image(systemName: phase == .speaking ? "waveform" : "speaker.wave.2")
+                    Image(systemName: "waveform")
                         .font(.body.weight(.medium))
-                        .foregroundStyle(phase == .speaking ? Color.accentColor : .secondary)
-                        .symbolEffect(
-                            .variableColor, isActive: phase == .speaking && !reduceMotion)
+                        .foregroundStyle(Color.accentColor)
+                        .symbolEffect(.variableColor, isActive: !reduceMotion)
                 }
             }
-            .frame(width: 30, height: 30)
+            .frame(width: Self.iconSize, height: Self.iconSize)
             .background(Color.accentColor.opacity(0.08), in: .circle)
 
             VStack(alignment: .leading, spacing: 2) {
@@ -376,6 +380,6 @@ private func notificationPreview() -> NotificationDetailsPresentation {
 }
 
 #Preview("Preparing audio") {
-    NotificationPlaybackStatus(phase: .preparing, voice: .selected)
+    NotificationPlaybackStatus(isPreparing: true, voice: .selected)
         .padding(20)
 }
