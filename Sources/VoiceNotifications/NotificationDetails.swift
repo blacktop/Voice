@@ -13,12 +13,7 @@ public struct NotificationDetails: Equatable, Sendable {
     public let text: String
     let clickTarget: NotificationClickTarget?
 
-    public var destination: NotificationDestination? {
-        if clickTarget?.rex != nil { return .rex }
-        if clickTarget?.zedProject != nil { return .zed }
-        if clickTarget?.tmux != nil { return .terminal }
-        return nil
-    }
+    public var destination: NotificationDestination? { clickTarget?.destination }
 
     public init(title: String, subtitle: String, text: String) {
         self.init(title: title, subtitle: subtitle, text: text, clickTarget: nil)

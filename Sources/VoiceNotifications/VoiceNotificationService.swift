@@ -175,9 +175,14 @@ public final class VoiceNotificationAppDelegate: NSObject, NSApplicationDelegate
         do {
             try await target.activate()
         } catch {
+            let place =
+                switch target.destination {
+                case .rex: "Rex"
+                case .zed: "Zed"
+                case .terminal, nil: "the terminal"
+                }
             await reportClickFailure(
-                error.localizedDescription,
-                subtitle: target.rex == nil ? "Could not focus Zed" : "Could not focus Rex",
+                error.localizedDescription, subtitle: "Could not focus \(place)",
                 identifier: identifier)
         }
     }

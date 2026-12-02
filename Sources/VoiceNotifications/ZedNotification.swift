@@ -41,6 +41,14 @@ struct NotificationClickTarget: Codable, Sendable, Equatable {
     var zedProject: ZedProjectTarget?
     var rex: RexNotificationTarget?
 
+    /// The place a click opens, matching the precedence in `activate`.
+    var destination: NotificationDestination? {
+        if rex != nil { return .rex }
+        if zedProject != nil { return .zed }
+        if tmux != nil { return .terminal }
+        return nil
+    }
+
     static func decode(_ userInfo: [AnyHashable: Any]) -> Self? {
         if let data = userInfo["voice-click"] as? Data {
             guard data.count <= 8192 else { return nil }
