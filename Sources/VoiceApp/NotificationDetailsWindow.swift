@@ -5,9 +5,12 @@ import VoiceNotifications
 @MainActor
 final class NotificationDetailsWindowController: NSWindowController, NSWindowDelegate {
     private let presentation: NotificationDetailsPresentation
+    private let content: NSHostingController<NotificationDetailsView>
 
     init(speak: @escaping NotificationDetailsPresentation.Speak) {
         presentation = NotificationDetailsPresentation(speak: speak)
+        content = NSHostingController(rootView: NotificationDetailsView(presentation: presentation))
+        content.sizingOptions = .minSize
         super.init(window: nil)
     }
 
@@ -15,26 +18,51 @@ final class NotificationDetailsWindowController: NSWindowController, NSWindowDel
 
     func show(_ details: NotificationDetails) {
         presentation.show(details)
-        if window == nil {
+        if let window {
+            fit(window)
+        } else {
+            let size = NSSize(width: 700, height: 480)
             let panel = NSPanel(
-                contentRect: NSRect(x: 0, y: 0, width: 700, height: 480),
+                contentRect: NSRect(origin: .zero, size: size),
                 styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
                 backing: .buffered, defer: false)
             panel.title = "Voice Notification"
             panel.titleVisibility = .hidden
             panel.titlebarAppearsTransparent = true
-            panel.minSize = NSSize(width: 520, height: 360)
             panel.isReleasedWhenClosed = false
             panel.hidesOnDeactivate = false
             panel.delegate = self
-            panel.contentViewController = NSHostingController(
-                rootView: NotificationDetailsView(presentation: presentation))
+            panel.contentViewController = content
+            // Taking the content controller shrinks the panel to its minimum width.
+            panel.setContentSize(size)
+            fit(panel)
             panel.center()
             window = panel
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
         window?.orderFrontRegardless()
+    }
+
+    /// Opens each message at the height its text needs, keeping the top edge.
+    /// A window cannot ask for its content's ideal height, so a copy of the
+    /// content is measured once and dropped before it can page a long message.
+    /// Fixing its vertical size turns the height proposal into a request for
+    /// the ideal height.
+    private func fit(_ window: NSWindow) {
+        let ideal = NSHostingController(
+            rootView: NotificationDetailsView(presentation: presentation)
+                .fixedSize(horizontal: false, vertical: true))
+        let width = window.contentRect(forFrameRect: window.frame).width
+        // Off screen, the content has no titlebar to stay clear of.
+        let insets = content.view.safeAreaInsets
+        let height =
+            ideal.sizeThatFits(in: NSSize(width: width, height: 0)).height + insets.top
+            + insets.bottom
+        var frame = window.frameRect(
+            forContentRect: NSRect(origin: .zero, size: NSSize(width: width, height: height)))
+        frame.origin = NSPoint(x: window.frame.minX, y: window.frame.maxY - frame.height)
+        window.setFrame(frame, display: true)
     }
 
     func windowWillClose(_ notification: Notification) { presentation.close() }
@@ -67,7 +95,7 @@ private struct NotificationDetailsView: View {
                 .padding(.horizontal, 24)
                 .padding(.vertical, 14)
             }
-            .frame(minWidth: 500, minHeight: 330)
+            .frame(minWidth: 500)
             .background(Color(nsColor: .windowBackgroundColor))
         }
     }
@@ -154,8 +182,16 @@ private struct NotificationDestinationButton: View {
 private struct NotificationMessageText: View {
     let contentID: UUID
     let text: String
-    @State private var pages: [String] = []
+    @State private var pages: [String]
     @State private var page = 0
+
+    /// A single page needs no background split, so the window can fit it at once.
+    init(contentID: UUID, text: String) {
+        self.contentID = contentID
+        self.text = text
+        _pages = State(
+            initialValue: text.utf8.count <= NotificationTextPaging.maximumPageBytes ? [text] : [])
+    }
 
     private var pageText: String? {
         guard pages.indices.contains(page) else { return nil }
@@ -168,7 +204,10 @@ private struct NotificationMessageText: View {
                 NotificationTextView(contentID: contentID, page: page, text: pageText)
             } else {
                 ProgressView("Opening message…")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .frame(
+                        maxWidth: .infinity, minHeight: NotificationTextView.minimumHeight,
+                        idealHeight: NotificationTextView.maximumFittedHeight,
+                        maxHeight: .infinity)
             }
             if pages.count > 1 {
                 Divider()
@@ -191,7 +230,7 @@ private struct NotificationMessageText: View {
                 .padding(10)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
         .background(
             Color(nsColor: .textBackgroundColor),
             in: RoundedRectangle(cornerRadius: VoiceVisualStyle.cornerRadius)
@@ -203,7 +242,8 @@ private struct NotificationMessageText: View {
         }
         .accessibilityLabel("Full notification")
         .task {
-            guard let prepared = await NotificationTextPaging.prepare(text), !Task.isCancelled
+            guard pages.isEmpty, let prepared = await NotificationTextPaging.prepare(text),
+                !Task.isCancelled
             else {
                 return
             }
