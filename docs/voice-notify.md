@@ -128,10 +128,14 @@ Explicit Rex options cannot be combined with a tmux or Zed target. `--no-rex`
 disables automatic Rex targeting; `--no-pane` continues to affect only tmux.
 Install Voice and the CLI together: older apps reject Rex-aware requests.
 
-At posting, Voice records the private socket, Rex server instance, and full
-session/block IDs. At click time, it re-resolves the block's current window,
-focuses that block, and asks one connected Rex Mac client to show it. It refuses
-a restarted server, missing or detached block, or ambiguous local clients.
+At posting, Voice records the private socket, the Rex host ID, and the full
+session and block IDs. At click time, it looks the block up by its ID, so a
+click still works after Rex restarts or updates itself, or after the block's
+tab moves to another session. Voice focuses the block and asks one connected
+Rex Mac client to show it. If the block has closed, Rex shows the block's last
+session instead and Voice reports that the block is gone. Voice refuses a
+different Rex host, a server that restarts during the click, or ambiguous
+local clients.
 Use a full `--rex-client` ID from `rex client ls --json` when more than one local
 app matches. The Rex app must be running and connected; Voice does not start or
 reconfigure servers, create panes, or send terminal input. Both the notification

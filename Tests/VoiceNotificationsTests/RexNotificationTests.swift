@@ -1,4 +1,5 @@
 import Darwin
+import Synchronization
 import UserNotifications
 import XCTest
 
@@ -126,8 +127,7 @@ final class RexNotificationTests: XCTestCase {
         XCTAssertEqual(underBlock, fixture.context)
         let calls = await server.calls
         XCTAssertEqual(calls.map(\.method), [.resolve, .blockMethod])
-        let lookup = try XCTUnwrap(
-            JSONSerialization.jsonObject(with: calls[0].arguments) as? [String: Any])
+        let lookup = try jsonObject(calls[0].arguments)
         XCTAssertEqual((lookup["scope"] as? [String: String])?["session"], fixture.block)
         XCTAssertEqual(
             try JSONSerialization.jsonObject(with: calls[1].arguments) as? [String: String],
@@ -179,10 +179,9 @@ final class RexNotificationTests: XCTestCase {
 
     func testCaptureRejectsDetachedBlocks() async throws {
         let fixture = try RexFixture()
-        let server = try RexTestServer(fixture: fixture, detached: true)
+        let server = try RexTestServer(fixture: fixture, block: .detached)
         do {
-            _ = try await RexNotification.capture(
-                fixture.context, control: server.control, process: fixture.process)
+            _ = try await RexNotification.capture(fixture.context, control: server.control)
             XCTFail("detached block was captured")
         } catch {
             XCTAssertTrue(error.localizedDescription.contains("missing or detached"))
@@ -237,20 +236,110 @@ final class RexNotificationTests: XCTestCase {
     }
 
     @MainActor
-    func testServerRestartFailsBeforeAnyFocusMutation() async throws {
+    func testClickFollowsTheBlockAcrossRestartsAndTabMoves() async throws {
         let fixture = try RexFixture()
-        let server = try RexTestServer(fixture: fixture, instanceID: UUID())
+        // A restart gives the server a new process, and a tab move gives the
+        // block a new session; the posting session is now wrong.
+        let server = try RexTestServer(
+            fixture: fixture, session: fixture.movedSession, serverPID: 43)
+        let restarted = TmuxProcessIdentity(pid: 43, startSeconds: 200, startMicroseconds: 3)
+        var raised: [TmuxProcessIdentity] = []
+        try await RexNotification.activate(
+            fixture.target, control: server.control, localApplicationPIDs: [50],
+            process: { $0 == restarted.pid ? restarted : fixture.process($0) },
+            raiseApplication: { raised.append($0) })
+        XCTAssertEqual(raised, [fixture.appProcess])
+        let calls = await server.calls
+        let resolve = try jsonObject(XCTUnwrap(calls.first { $0.method == .resolve }).arguments)
+        XCTAssertEqual((resolve["scope"] as? [String: String])?["session"], fixture.block)
+        for method in [RexMethod.focusBlock, .view] {
+            let arguments = try jsonObject(XCTUnwrap(calls.first { $0.method == method }).arguments)
+            XCTAssertEqual(arguments["session_id"] as? String, fixture.movedSession)
+        }
+        let show = try jsonObject(XCTUnwrap(calls.first { $0.method == .showSession }).arguments)
+        XCTAssertEqual((show["args"] as? [String: String])?["session_id"], fixture.movedSession)
+    }
+
+    @MainActor
+    func testAnotherHostFailsBeforeAnyFocusMutation() async throws {
+        let fixture = try RexFixture()
+        let server = try RexTestServer(fixture: fixture, hostID: UUID())
         do {
             try await RexNotification.activate(
                 fixture.target, control: server.control, localApplicationPIDs: [50],
                 process: fixture.process,
-                raiseApplication: { _ in XCTFail("raised a stale target") })
-            XCTFail("restarted server was accepted")
+                raiseApplication: { _ in XCTFail("raised another host's target") })
+            XCTFail("another Rex host was accepted")
         } catch {
-            XCTAssertTrue(error.localizedDescription.contains("original Rex server"))
+            XCTAssertTrue(error.localizedDescription.contains("another Rex host"))
         }
         let calls = await server.calls
         XCTAssertEqual(calls.map(\.method), [.status])
+    }
+
+    @MainActor
+    func testServerRestartDuringTheClickIsNotSentAnAction() async throws {
+        let fixture = try RexFixture()
+        let server = try RexTestServer(fixture: fixture)
+        let reads = Mutex(0)
+        let replaced = TmuxProcessIdentity(pid: 42, startSeconds: 300, startMicroseconds: 4)
+        do {
+            try await RexNotification.activate(
+                fixture.target, control: server.control, localApplicationPIDs: [50],
+                process: { pid in
+                    guard pid == fixture.serverProcess.pid else { return fixture.process(pid) }
+                    let first = reads.withLock {
+                        $0 += 1
+                        return $0 == 1
+                    }
+                    return first ? fixture.serverProcess : replaced
+                },
+                raiseApplication: { _ in XCTFail("raised after a server restart") })
+            XCTFail("server restart during the click was accepted")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("restarted while"))
+        }
+        let calls = await server.calls
+        XCTAssertFalse(calls.contains { $0.method == .focusBlock || $0.method == .showSession })
+    }
+
+    @MainActor
+    func testClosedBlockShowsItsLastSessionAndSaysSo() async throws {
+        let fixture = try RexFixture()
+        let server = try RexTestServer(fixture: fixture, block: .closed)
+        var raised: [TmuxProcessIdentity] = []
+        do {
+            try await RexNotification.activate(
+                fixture.target, control: server.control, localApplicationPIDs: [50],
+                process: fixture.process, raiseApplication: { raised.append($0) })
+            XCTFail("a closed block was reported as opened")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("shows its last session"))
+        }
+        XCTAssertEqual(raised, [fixture.appProcess])
+        let calls = await server.calls
+        XCTAssertEqual(
+            calls.map(\.method), [.status, .resolve, .view, .clients, .clients, .showSession])
+        let show = try jsonObject(XCTUnwrap(calls.first { $0.method == .showSession }).arguments)
+        XCTAssertEqual(
+            show["args"] as? [String: String], ["session_id": fixture.session])
+    }
+
+    @MainActor
+    func testClosedBlockAndSessionFocusNothing() async throws {
+        let fixture = try RexFixture()
+        let server = try RexTestServer(fixture: fixture, block: .sessionClosed)
+        do {
+            try await RexNotification.activate(
+                fixture.target, control: server.control, localApplicationPIDs: [50],
+                process: fixture.process,
+                raiseApplication: { _ in XCTFail("raised a closed session") })
+            XCTFail("a closed session was accepted")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("last session could not be read"))
+        }
+        let calls = await server.calls
+        XCTAssertEqual(calls.map(\.method), [.status, .resolve, .view])
     }
 
     @MainActor
@@ -346,23 +435,19 @@ private struct RexFixture: Sendable {
     let window = "window:00000000-0000-0000-0000-000000000003"
     let movedWindow = "window:00000000-0000-0000-0000-000000000004"
     let clientID = "client:00000000-0000-0000-0000-000000000005"
+    let movedSession = "session:00000000-0000-0000-0000-000000000007"
     let hostID: UUID
-    let instanceID: UUID
     let context: RexNotificationContext
     let serverProcess = TmuxProcessIdentity(pid: 42, startSeconds: 100, startMicroseconds: 1)
     let appProcess = TmuxProcessIdentity(pid: 50, startSeconds: 101, startMicroseconds: 2)
 
     init() throws {
         hostID = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000006"))
-        instanceID = try XCTUnwrap(UUID(uuidString: "00000000-0000-0000-0000-000000000007"))
         context = try RexNotificationContext(
             session: session, block: block, server: "/tmp/rex.sock")
     }
 
-    var target: RexNotificationTarget {
-        RexNotificationTarget(
-            context: context, hostID: hostID, instanceID: instanceID, serverProcess: serverProcess)
-    }
+    var target: RexNotificationTarget { RexNotificationTarget(context: context, hostID: hostID) }
     var environment: [String: String] {
         ["REX_SESSION": session, "REX_BLOCK": block, "REX_SERVER": context.server]
     }
@@ -387,22 +472,30 @@ private actor RexTestServer {
         let method: RexMethod
         let arguments: Data
     }
+    /// Where Rex reports the block. `closed` keeps its session open;
+    /// `sessionClosed` closes both.
+    enum Block { case placed, detached, closed, sessionClosed }
     private(set) var calls: [Call] = []
     private let responses: [RexMethod: Data]
     private let refreshedClients: Data?
     nonisolated var control: RexControl { RexControl { try await self.receive($0, $1) } }
 
     init(
-        fixture: RexFixture, detached: Bool = false, selectedWindow: String? = nil,
-        instanceID: UUID? = nil, clientPIDAfterRefresh: Int32? = nil
+        fixture: RexFixture, block: Block = .placed, session: String? = nil,
+        selectedWindow: String? = nil, hostID: UUID? = nil, serverPID: Int32 = 42,
+        clientPIDAfterRefresh: Int32? = nil
     )
         throws
     {
+        let session = session ?? fixture.session
         let window = selectedWindow ?? fixture.window
         var target: [String: Any] = [
-            "kind": "block", "session_id": fixture.session, "block_id": fixture.block,
+            "kind": "block", "session_id": session, "block_id": fixture.block,
         ]
-        if !detached { target["window_id"] = fixture.window }
+        if block == .placed { target["window_id"] = fixture.window }
+        let resolved: [String: Any] =
+            block == .closed || block == .sessionClosed
+            ? ["status": "not_found"] : ["status": "resolved", "target": target]
         func clientObject(pid: Int32) -> [String: Any] {
             [
                 "client_id": fixture.clientID,
@@ -411,21 +504,22 @@ private actor RexTestServer {
                 "connection_state": "connected", "session_ids": [fixture.session],
             ]
         }
-        let objects: [RexMethod: Any] = [
+        var objects: [RexMethod: Any] = [
             .status: [
-                "host_id": fixture.hostID.uuidString,
-                "instance_id": (instanceID ?? fixture.instanceID).uuidString, "pid": 42,
+                "host_id": (hostID ?? fixture.hostID).uuidString,
+                "instance_id": UUID().uuidString, "pid": serverPID,
             ],
-            .resolve: ["results": [["status": "resolved", "target": target]]],
+            .resolve: ["results": [resolved]],
             .clients: ["clients": [clientObject(pid: 50)]],
             .focusBlock: ["revision": 1],
             .view: [
-                "session_id": fixture.session, "active_window_id": window,
+                "session_id": session, "active_window_id": window,
                 "windows": [["window_id": window, "focused_block_id": fixture.block]],
             ],
             .showSession: ["performed_by": fixture.clientID],
             .blockMethod: ["child": ["pid": 30, "name": "login"]],
         ]
+        if block == .sessionClosed { objects[.view] = nil }
         responses = try objects.mapValues { try JSONSerialization.data(withJSONObject: $0) }
         refreshedClients = try clientPIDAfterRefresh.map {
             try JSONSerialization.data(withJSONObject: ["clients": [clientObject(pid: $0)]])
@@ -436,6 +530,9 @@ private actor RexTestServer {
         let refresh = method == .clients && calls.contains { $0.method == .clients }
         calls.append(Call(method: method, arguments: arguments))
         if refresh, let refreshedClients { return refreshedClients }
-        return try XCTUnwrap(responses[method])
+        guard let response = responses[method] else {
+            throw VoiceNotificationError("Rex request failed (exit status 3)")
+        }
+        return response
     }
 }

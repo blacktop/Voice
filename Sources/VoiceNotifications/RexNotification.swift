@@ -109,21 +109,20 @@ struct InheritedRexBlock: Sendable, Equatable {
     }
 }
 
+/// Pins only the Rex host: session and block IDs outlive server restarts and
+/// self-updates, while the server's instance and process change with each.
+/// Targets saved by earlier versions also carry those, and decoding ignores them.
 struct RexNotificationTarget: Codable, Sendable, Equatable {
     let context: RexNotificationContext
     let hostID: UUID
-    let instanceID: UUID
-    let serverProcess: TmuxProcessIdentity
 }
 
 struct RexServerStatus: Decodable, Sendable {
     let hostID: UUID
-    let instanceID: UUID
     let pid: Int32
 
     enum CodingKeys: String, CodingKey {
         case hostID = "host_id"
-        case instanceID = "instance_id"
         case pid
     }
 }
@@ -157,23 +156,19 @@ enum RexNotification {
     private static let bundleIdentifier = "com.superlogical.rex"
 
     static func capture(_ context: RexNotificationContext) async throws -> RexNotificationTarget {
-        try await capture(
-            context, control: RexControl(socket: context.server), process: TmuxProcessIdentity.read)
+        try await capture(context, control: RexControl(socket: context.server))
     }
 
-    static func capture(
-        _ context: RexNotificationContext, control: RexControl,
-        process: @Sendable (Int32) -> TmuxProcessIdentity?
-    ) async throws -> RexNotificationTarget {
+    static func capture(_ context: RexNotificationContext, control: RexControl) async throws
+        -> RexNotificationTarget
+    {
         try context.validate()
         let status: RexServerStatus = try await control.call(.status, RexEmptyArguments())
-        try await resolve(context, control: control)
-        guard let identity = process(status.pid) else {
-            throw VoiceNotificationError("the local Rex server process could not be identified")
+        let session = try await find(context.block, scope: context.session, control: control)
+        guard session == context.session else {
+            throw VoiceNotificationError("the original Rex block is missing or detached")
         }
-        return RexNotificationTarget(
-            context: context, hostID: status.hostID, instanceID: status.instanceID,
-            serverProcess: identity)
+        return RexNotificationTarget(context: context, hostID: status.hostID)
     }
 
     /// The target an inherited block names, or nil when this process runs
@@ -188,12 +183,13 @@ enum RexNotification {
         _ inherited: InheritedRexBlock, pid: Int32, control: RexControl,
         parent: (Int32) -> Int32?
     ) async throws -> RexNotificationContext? {
-        let session: String
-        if let known = inherited.session {
-            session = known
-        } else {
+        var found = inherited.session
+        if found == nil {
             // A full block ID in the scope names the session that holds it.
-            session = try await locate(inherited.block, scope: inherited.block, control: control)
+            found = try await find(inherited.block, scope: inherited.block, control: control)
+        }
+        guard let session = found else {
+            throw VoiceNotificationError("the original Rex block is missing or detached")
         }
         let context = try RexNotificationContext(
             session: session, block: inherited.block, server: inherited.server,
@@ -251,6 +247,10 @@ enum RexNotification {
             })
     }
 
+    /// Opens the block wherever it is now, so a click still works after a Rex
+    /// restart, a self-update, or a tab move to another session. The server
+    /// process seen at the start must stay the same for the whole click. If the
+    /// block has closed, Rex shows its last session and the click reports that.
     @MainActor
     static func activate(
         _ target: RexNotificationTarget, control: RexControl, localApplicationPIDs: Set<Int32>,
@@ -260,45 +260,73 @@ enum RexNotification {
         try target.context.validate()
         try Task.checkCancellation()
         let status: RexServerStatus = try await control.call(.status, RexEmptyArguments())
-        guard status.hostID == target.hostID, status.instanceID == target.instanceID,
-            status.pid == target.serverProcess.pid, process(status.pid) == target.serverProcess
-        else {
-            throw VoiceNotificationError("the original Rex server is no longer running")
+        guard status.hostID == target.hostID else {
+            throw VoiceNotificationError("this notification came from another Rex host")
         }
-        try await resolve(target.context, control: control)
+        guard let server = process(status.pid) else {
+            throw VoiceNotificationError("the local Rex server process could not be identified")
+        }
+        let (context, isOpen) = try await current(target.context, control: control)
         let clients: RexClientList = try await control.call(.clients, RexClientListArguments())
         let client = try selectClient(
-            clients.clients, context: target.context, localPIDs: localApplicationPIDs, uid: getuid()
-        )
+            clients.clients, context: context, localPIDs: localApplicationPIDs, uid: getuid())
         guard let pid = client.principal.pid, let application = process(pid) else {
             throw VoiceNotificationError("the selected Rex app is no longer running")
         }
-        try verifyProcesses(target, application: application, process: process)
-        let _: RexRevision = try await control.call(
-            .focusBlock,
-            RexFocusArguments(sessionID: target.context.session, blockID: target.context.block))
-        let window = try await selectedWindow(target.context, control: control)
+        let running = [server, application]
+        try verify(running, process: process)
+        var window: String?
+        if isOpen {
+            let _: RexRevision = try await control.call(
+                .focusBlock, RexFocusArguments(sessionID: context.session, blockID: context.block))
+            window = try await selectedWindow(context, control: control)
+        }
         let pinnedClient = try RexNotificationContext(
-            session: target.context.session, block: target.context.block,
-            server: target.context.server, client: client.clientID)
+            session: context.session, block: context.block, server: context.server,
+            client: client.clientID)
         let currentClients: RexClientList = try await control.call(
             .clients, RexClientListArguments())
         _ = try selectClient(
             currentClients.clients, context: pinnedClient, localPIDs: [application.pid],
             uid: getuid())
-        try verifyProcesses(target, application: application, process: process)
+        try verify(running, process: process)
         let performed: RexPerformed = try await control.call(
             .showSession,
-            RexShowArguments(
-                clientID: client.clientID, session: target.context.session, window: window))
+            RexShowArguments(clientID: client.clientID, session: context.session, window: window))
         guard performed.performedBy == client.clientID else {
             throw VoiceNotificationError("Rex did not confirm the selected Mac client")
         }
-        guard try await selectedWindow(target.context, control: control) == window else {
+        if let window, try await selectedWindow(context, control: control) != window {
             throw VoiceNotificationError("the Rex block moved while its notification was opening")
         }
-        try verifyProcesses(target, application: application, process: process)
+        try verify(running, process: process)
         try raiseApplication(application)
+        guard isOpen else {
+            throw VoiceNotificationError(
+                "the original Rex pane is closed, so Rex shows its last session instead")
+        }
+    }
+
+    /// The block's context with the session that holds it now. A block that
+    /// has closed keeps its last session, which must still exist.
+    private static func current(_ context: RexNotificationContext, control: RexControl)
+        async throws -> (context: RexNotificationContext, isOpen: Bool)
+    {
+        if let session = try await find(context.block, scope: context.block, control: control) {
+            let moved = try RexNotificationContext(
+                session: session, block: context.block, server: context.server,
+                client: context.client)
+            return (moved, true)
+        }
+        do {
+            let _: RexSessionView = try await control.call(
+                .view, RexSessionArguments(sessionID: context.session))
+        } catch {
+            throw VoiceNotificationError(
+                "the original Rex pane is closed, and its last session could not be read: "
+                    + error.localizedDescription)
+        }
+        return (context, false)
     }
 
     static func selectClient(
@@ -328,37 +356,35 @@ enum RexNotification {
         return client
     }
 
-    private static func verifyProcesses(
-        _ target: RexNotificationTarget, application: TmuxProcessIdentity,
-        process: @Sendable (Int32) -> TmuxProcessIdentity?
+    private static func verify(
+        _ running: [TmuxProcessIdentity], process: @Sendable (Int32) -> TmuxProcessIdentity?
     ) throws {
         try Task.checkCancellation()
-        guard process(target.serverProcess.pid) == target.serverProcess,
-            process(application.pid) == application
-        else { throw VoiceNotificationError("the original Rex server or app is no longer running") }
-    }
-
-    private static func resolve(_ context: RexNotificationContext, control: RexControl) async throws
-    {
-        let session = try await locate(context.block, scope: context.session, control: control)
-        guard session == context.session else {
-            throw VoiceNotificationError("the original Rex block is missing or detached")
+        guard running.allSatisfy({ process($0.pid) == $0 }) else {
+            throw VoiceNotificationError(
+                "the Rex server or app restarted while the notification was opening")
         }
     }
 
-    /// The session holding `block` in a window, searched within `scope`.
-    private static func locate(_ block: String, scope: String, control: RexControl)
-        async throws -> String
+    /// The session holding `block` in a window, searched within `scope`, or nil
+    /// when Rex reports the block closed or outside any window.
+    private static func find(_ block: String, scope: String, control: RexControl)
+        async throws -> String?
     {
         let response: RexResolveResponse = try await control.call(
             .resolve, RexResolveArguments(session: scope, block: block))
-        guard response.results.count == 1, let result = response.results.first,
-            result.status == "resolved", let target = result.target, target.kind == "block",
+        guard response.results.count == 1, let result = response.results.first else {
+            throw VoiceNotificationError("Rex returned an invalid response to target.resolve")
+        }
+        if result.status == "not_found" { return nil }
+        guard result.status == "resolved", let target = result.target, target.kind == "block",
             target.blockID == block, let session = target.sessionID,
-            (try? RexNotificationContext.identifier(session, kind: "session")) == session,
-            let window = target.windowID,
-            (try? RexNotificationContext.identifier(window, kind: "window")) == window
+            (try? RexNotificationContext.identifier(session, kind: "session")) == session
         else { throw VoiceNotificationError("the original Rex block is missing or detached") }
+        guard let window = target.windowID else { return nil }
+        guard (try? RexNotificationContext.identifier(window, kind: "window")) == window else {
+            throw VoiceNotificationError("the original Rex block is missing or detached")
+        }
         return session
     }
 
@@ -497,9 +523,10 @@ private struct RexSessionView: Decodable, Sendable {
 }
 
 private struct RexShowArguments: Encodable, Sendable {
+    /// Without a window, Rex shows the session's own active tab.
     struct Arguments: Encodable, Sendable {
         let sessionID: String
-        let windowID: String
+        let windowID: String?
         enum CodingKeys: String, CodingKey {
             case sessionID = "session_id"
             case windowID = "window_id"
@@ -514,7 +541,7 @@ private struct RexShowArguments: Encodable, Sendable {
         case action, args
         case timeoutMilliseconds = "timeout_ms"
     }
-    init(clientID: String, session: String, window: String) {
+    init(clientID: String, session: String, window: String?) {
         self.clientID = clientID
         args = Arguments(sessionID: session, windowID: window)
     }
