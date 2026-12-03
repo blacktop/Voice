@@ -195,6 +195,12 @@ private struct SpokenResponseSettingsCard: View {
                 MLXVoiceControls(model: model)
             }
 
+            SpeechVolumeSlider(model: model)
+            VoiceSupportingText(
+                "How loud Voice speaks, relative to the Mac's output volume. It applies to "
+                    + "spoken responses and to Speak in notification details."
+            )
+
             LabeledContent("Engine status") {
                 Text(model.speechModelStatus)
                     .foregroundStyle(model.speechModelError == nil ? .secondary : Color.red)
@@ -206,6 +212,25 @@ private struct SpokenResponseSettingsCard: View {
                     .foregroundStyle(.red)
             }
         }
+    }
+}
+
+/// Only this view reads the level, so dragging redraws the slider, not its card.
+private struct SpeechVolumeSlider: View {
+    @Bindable var model: VoiceAppModel
+
+    var body: some View {
+        Slider(value: $model.speechVolume, in: VoicePreferences.speechVolumeRange) {
+            Text("Volume")
+        } minimumValueLabel: {
+            Image(systemName: "speaker.fill")
+                .accessibilityHidden(true)
+        } maximumValueLabel: {
+            Image(systemName: "speaker.wave.3.fill")
+                .accessibilityHidden(true)
+        }
+        .accessibilityValue(
+            Text(model.speechVolume, format: .percent.precision(.fractionLength(0))))
     }
 }
 

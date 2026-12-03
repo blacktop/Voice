@@ -4,36 +4,129 @@ import Foundation
 /// Uses the user's macOS Read & Speak voice, including voices that the
 /// AVSpeechSynthesizer voice picker does not expose.
 public enum NotificationSystemSpeech {
+    /// Rendering waits for a whole section, so the first is short to start
+    /// playback sooner. Each later one doubles while the previous one plays.
+    static let firstRenderedSectionBytes = 128
+
+    struct RenderedSection: Sendable {
+        let text: String
+        let file: URL
+    }
+
+    typealias SectionPlayer =
+        @Sendable (RenderedSection, @escaping @Sendable () -> Void) async throws -> Void
+
+    /// At full volume say plays each section itself. Below it, say only
+    /// renders each section to a file and afplay plays it at `volume`, because
+    /// some voices, Siri voices among them, ignore say's embedded volume
+    /// command or apply it partway through a clip.
     public static func speak(
-        _ text: String, onStarted: @escaping @Sendable () -> Void
+        _ text: String, volume: Double, onStarted: @escaping @Sendable () -> Void
     ) async throws {
-        try await NotificationSpeechReplay.speak(text, onStarted: onStarted) { chunk, started in
-            try await speakChunk(chunk, onStarted: started)
+        guard volume < 1 else {
+            try await NotificationSpeechReplay.speak(text, onStarted: onStarted) { chunk, started in
+                try await say(chunk, onStarted: started)
+            }
+            return
         }
+        try await speakRendered(
+            text, onStarted: onStarted,
+            render: { section in try await say(section.text, to: section.file) },
+            play: { section, started in
+                let process = playCommand(section.file, volume: volume)
+                try await run(process, timeout: timeLimit(section.text), onStarted: started)
+            })
     }
 
-    private static func speakChunk(
-        _ text: String, onStarted: @escaping @Sendable () -> Void
+    /// Without `file`, say plays the text itself; with it, say only renders.
+    private static func say(
+        _ text: String, to file: URL? = nil, onStarted: @escaping @Sendable () -> Void = {}
     ) async throws {
-        let data = Data(text.utf8)
-        let input = try await BlockingCall.run { try inputFile(data) }
+        let input = try await BlockingCall.run { try inputFile(Data(text.utf8)) }
         defer { try? input.close() }
-        let process = command(input: input)
-        // One second per input byte is generous at ordinary speaking rates.
-        // The absolute bound still stops a wedged speech process.
-        let timeout = Duration.seconds(max(60, data.count))
-        try await run(process, timeout: timeout, onStarted: onStarted)
+        let process = sayCommand(input: input, output: file)
+        try await run(process, timeout: timeLimit(text), onStarted: onStarted)
     }
 
-    static func command(input: FileHandle) -> Process {
+    /// Renders the next section while the current one plays. Each file is
+    /// deleted once played, and the private directory holding them when the
+    /// replay ends, is cancelled, or fails.
+    @concurrent
+    static func speakRendered(
+        _ text: String, onStarted: @escaping @Sendable () -> Void,
+        render: @escaping @Sendable (RenderedSection) async throws -> Void,
+        play: @escaping SectionPlayer
+    ) async throws {
+        try Task.checkCancellation()
+        var chunks = try NotificationSpeechChunks(text)
+        let directory = try await BlockingCall.run { try privateDirectory() }
+        defer { try? FileManager.default.removeItem(at: directory) }
+        var limit = firstRenderedSectionBytes
+        var count = 0
+        func nextSection() -> RenderedSection? {
+            guard let chunk = chunks.nextSpoken(maximumBytes: limit) else { return nil }
+            limit = min(limit * 2, NotificationSpeechChunks.maximumBytes)
+            count += 1
+            return RenderedSection(
+                text: chunk, file: directory.appendingPathComponent("\(count).aiff"))
+        }
+        var current = nextSection()
+        if let current { try await render(current) }
+        var started = onStarted
+        while let section = current {
+            let following = nextSection()
+            async let rendered: Void = renderIfPresent(following, render)
+            try await play(section, started)
+            started = {}
+            try? FileManager.default.removeItem(at: section.file)
+            try await rendered
+            current = following
+        }
+        try Task.checkCancellation()
+    }
+
+    private static func renderIfPresent(
+        _ section: RenderedSection?, _ render: @Sendable (RenderedSection) async throws -> Void
+    ) async throws {
+        if let section { try await render(section) }
+    }
+
+    static func sayCommand(input: FileHandle, output: URL?) -> Process {
+        let arguments = (output.map { ["-o", $0.path] } ?? []) + ["-f", "-"]
+        return command("/usr/bin/say", arguments, input: input)
+    }
+
+    static func playCommand(_ file: URL, volume: Double) -> Process {
+        command("/usr/bin/afplay", ["-v", String(volume), file.path], input: .nullDevice)
+    }
+
+    private static func command(
+        _ executable: String, _ arguments: [String], input: FileHandle
+    ) -> Process {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/say")
-        process.arguments = ["-f", "-"]
+        process.executableURL = URL(fileURLWithPath: executable)
+        process.arguments = arguments
         process.environment = ["HOME": NSHomeDirectory(), "PATH": "/usr/bin:/bin"]
         process.standardInput = input
         process.standardOutput = FileHandle.nullDevice
         process.standardError = FileHandle.nullDevice
         return process
+    }
+
+    /// One second per input byte is generous at ordinary speaking rates. The
+    /// absolute bound still stops a wedged speech process.
+    private static func timeLimit(_ text: String) -> Duration {
+        .seconds(max(60, text.utf8.count))
+    }
+
+    /// Rendered audio is as private as the text it speaks.
+    static func privateDirectory() throws -> URL {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("voice-speech-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(
+            at: directory, withIntermediateDirectories: false,
+            attributes: [.posixPermissions: 0o700])
+        return directory
     }
 
     /// An unlinked, private file avoids pipe backpressure, SIGPIPE, argument

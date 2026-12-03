@@ -7,7 +7,7 @@ import XCTest
 final class MLXSpeechOutputTests: XCTestCase {
     func testPlaybackBufferScalesAmplitudeLinearly() throws {
         let samples: [Float] = [-1, -0.5, 0, 0.25, 1]
-        let buffer = try SpeechChunkPlayer(volume: 0.25).makeBuffer(
+        let buffer = try SpeechChunkPlayer(volume: { 0.25 }).makeBuffer(
             samples: samples, sampleRate: 24_000)
         let channel = try XCTUnwrap(buffer.floatChannelData?.pointee)
         XCTAssertEqual(

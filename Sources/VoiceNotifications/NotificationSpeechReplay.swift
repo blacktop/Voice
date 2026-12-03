@@ -11,9 +11,8 @@ public enum NotificationSpeechReplay {
         try Task.checkCancellation()
         var chunks = try NotificationSpeechChunks(text)
         let playback = PlaybackStart(onStarted)
-        while let chunk = chunks.next() {
+        while let chunk = chunks.nextSpoken() {
             try Task.checkCancellation()
-            guard !chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
             try await speak(chunk) { playback.report() }
         }
         try Task.checkCancellation()
@@ -47,13 +46,25 @@ struct NotificationSpeechChunks: IteratorProtocol {
         bytes = Array(data)
     }
 
-    mutating func next() -> String? {
+    mutating func next() -> String? { next(maximumBytes: Self.maximumBytes) }
+
+    mutating func next(maximumBytes: Int) -> String? {
         guard start < bytes.count else { return nil }
         let begin = start
-        var end = begin + min(Self.maximumBytes, bytes.count - begin)
+        var end = begin + min(maximumBytes, bytes.count - begin)
         if end < bytes.count { end = boundary(upTo: end) }
         start = end
         return String(decoding: bytes[begin..<end], as: UTF8.self)
+    }
+
+    /// The next chunk with something to say; whitespace-only chunks are skipped.
+    mutating func nextSpoken(
+        maximumBytes: Int = NotificationSpeechChunks.maximumBytes
+    ) -> String? {
+        while let chunk = next(maximumBytes: maximumBytes) {
+            if !chunk.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return chunk }
+        }
+        return nil
     }
 
     private func boundary(upTo limit: Int) -> Int {

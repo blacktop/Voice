@@ -64,6 +64,31 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(reopened.mlxIdleUnloadMinutes, 15)
     }
 
+    func testSpeechVolumeDefaultsToFullLevelAndRoundTrips() throws {
+        let fixture = try PreferenceFixture()
+        defer { fixture.cleanup() }
+
+        XCTAssertEqual(fixture.preferences.speechVolume, 1)
+        fixture.preferences.setSpeechVolume(0.45)
+        let reopened = VoicePreferences(
+            defaults: try XCTUnwrap(UserDefaults(suiteName: fixture.suiteName)))
+        XCTAssertEqual(reopened.speechVolume, 0.45)
+    }
+
+    func testStoredSpeechVolumeOutsideTheRangeIsClamped() throws {
+        let fixture = try PreferenceFixture()
+        defer { fixture.cleanup() }
+
+        let key = "io.blacktop.Voice.preferences.speechVolume"
+        let cases: [(stored: Any, read: Double)] = [
+            (0, 0.1), (-2, 0.1), (3, 1), (Double.nan, 1), ("loud", 1),
+        ]
+        for (stored, read) in cases {
+            fixture.defaults.set(stored, forKey: key)
+            XCTAssertEqual(fixture.preferences.speechVolume, read, "\(stored)")
+        }
+    }
+
     func testDictationBackendIdentifierRoundTripsAcrossInstances() throws {
         let fixture = try PreferenceFixture()
         defer { fixture.cleanup() }

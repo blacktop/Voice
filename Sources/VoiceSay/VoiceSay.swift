@@ -383,7 +383,7 @@ struct VoiceSay: AsyncParsableCommand {
             configuration: options.configuration,
             sampling: narration.sampling,
             playbackRate: narration.speed,
-            playbackVolume: narration.volume,
+            playbackVolume: { [volume = narration.volume] in volume },
             onPreparation: { stage in
                 guard !quiet else { return }
                 report(stage)
@@ -446,7 +446,7 @@ struct VoiceSay: AsyncParsableCommand {
     private static func listenForPause(
         _ terminal: VoiceSayTerminal, output: MLXSpeechOutput, announce: Bool, volume: Float
     ) async {
-        let feedback = announce ? await AppleSpeechOutput(playbackVolume: volume) : nil
+        let feedback = announce ? await AppleSpeechOutput(playbackVolume: { volume }) : nil
         var announcement: Task<Void, Never>?
         for await _ in terminal.spaces {
             guard !Task.isCancelled else { break }

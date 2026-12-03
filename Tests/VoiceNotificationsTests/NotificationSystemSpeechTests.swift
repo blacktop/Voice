@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Synchronization
 import XCTest
 
 @testable import VoiceNotifications
@@ -13,22 +14,121 @@ final class NotificationSystemSpeechTests: XCTestCase {
         XCTAssertEqual(fstat(input.fileDescriptor, &info), 0)
         XCTAssertEqual(info.st_mode & 0o777, 0o600)
         XCTAssertEqual(info.st_nlink, 0)
-        let command = NotificationSystemSpeech.command(input: input)
+        let command = NotificationSystemSpeech.sayCommand(input: input, output: nil)
         XCTAssertEqual(command.executableURL?.path, "/usr/bin/say")
         XCTAssertEqual(command.arguments, ["-f", "-"])
         let stdin = try XCTUnwrap(command.standardInput as? FileHandle)
         XCTAssertEqual(try stdin.readToEnd(), data)
+        let file = URL(fileURLWithPath: "/private/tmp/voice-speech-test/1.aiff")
+        let render = NotificationSystemSpeech.sayCommand(input: input, output: file)
+        XCTAssertEqual(render.arguments, ["-o", file.path, "-f", "-"])
+    }
+
+    func testReducedVolumePlaysThroughAfplayAtThatLevel() {
+        let file = URL(fileURLWithPath: "/private/tmp/voice-speech-test/1.aiff")
+        let command = NotificationSystemSpeech.playCommand(file, volume: 0.45)
+        XCTAssertEqual(command.executableURL?.path, "/usr/bin/afplay")
+        XCTAssertEqual(command.arguments, ["-v", "0.45", file.path])
+    }
+
+    func testRenderedReplayRendersAheadInGrowingSectionsAndCleansUp() async throws {
+        let text = (1...40).map { "Sentence number \($0) is here. " }.joined()
+        let rendered = Mutex<[String]>([])
+        let played = Mutex<[String]>([])
+        let starts = Mutex(0)
+        let directory = Mutex<URL?>(nil)
+        try await NotificationSystemSpeech.speakRendered(
+            text, onStarted: { starts.withLock { $0 += 1 } },
+            render: { section in
+                let folder = section.file.deletingLastPathComponent()
+                directory.withLock { $0 = folder }
+                let attributes = try FileManager.default.attributesOfItem(atPath: folder.path)
+                XCTAssertEqual(attributes[.posixPermissions] as? Int, 0o700)
+                try Data(section.text.utf8).write(to: section.file)
+                rendered.withLock { $0.append(section.text) }
+            },
+            play: { section, started in
+                started()
+                let spoken = try String(contentsOf: section.file, encoding: .utf8)
+                let (index, finished) = played.withLock { played in
+                    played.append(spoken)
+                    return (played.count, played.joined() == text)
+                }
+                let previous = section.file.deletingLastPathComponent()
+                    .appendingPathComponent("\(index - 1).aiff")
+                XCTAssertFalse(FileManager.default.fileExists(atPath: previous.path))
+                guard !finished else { return }
+                let renderedAhead = try await Self.waitUntil {
+                    rendered.withLock { $0.count } > index
+                }
+                XCTAssertTrue(renderedAhead, "section \(index + 1) waited for playback")
+            })
+        let sections = rendered.withLock { $0 }
+        XCTAssertGreaterThanOrEqual(sections.count, 4)
+        XCTAssertEqual(sections.joined(), text)
+        XCTAssertEqual(played.withLock { $0 }, sections)
+        for (index, section) in sections.enumerated() {
+            let limit = min(NotificationSystemSpeech.firstRenderedSectionBytes << index, 1024)
+            XCTAssertLessThanOrEqual(section.utf8.count, limit, "section \(index + 1)")
+        }
+        XCTAssertEqual(starts.withLock { $0 }, 1)
+        let folder = try XCTUnwrap(directory.withLock { $0 })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testCancellingRenderedReplayStopsTheRenderAheadAndRemovesFiles() async throws {
+        let directory = Mutex<URL?>(nil)
+        let renders = Mutex(0)
+        let playing = expectation(description: "first section playing")
+        let renderAheadCancelled = expectation(description: "render-ahead cancelled")
+        let task = Task {
+            try await NotificationSystemSpeech.speakRendered(
+                String(repeating: "word ", count: 400), onStarted: {},
+                render: { section in
+                    directory.withLock { $0 = section.file.deletingLastPathComponent() }
+                    let count = renders.withLock {
+                        $0 += 1
+                        return $0
+                    }
+                    try Data(section.text.utf8).write(to: section.file)
+                    guard count > 1 else { return }
+                    do {
+                        try await Task.sleep(for: .seconds(30))
+                    } catch {
+                        renderAheadCancelled.fulfill()
+                        throw error
+                    }
+                },
+                play: { _, _ in
+                    playing.fulfill()
+                    try await Task.sleep(for: .seconds(30))
+                })
+        }
+        await fulfillment(of: [playing], timeout: 2)
+        task.cancel()
+        do {
+            try await task.value
+            XCTFail("cancelled replay completed normally")
+        } catch is CancellationError {
+        }
+        await fulfillment(of: [renderAheadCancelled], timeout: 2)
+        XCTAssertEqual(renders.withLock { $0 }, 2)
+        let folder = try XCTUnwrap(directory.withLock { $0 })
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
     }
 
     func testInputIsValidatedBeforeLaunchingSpeech() async {
-        for text in ["", "embedded\0null", String(repeating: "a", count: 8 * 1024 * 1024 + 1)] {
-            do {
-                try await NotificationSystemSpeech.speak(text) {
-                    XCTFail("invalid input launched speech")
+        let invalid = ["", "embedded\0null", String(repeating: "a", count: 8 * 1024 * 1024 + 1)]
+        for text in invalid {
+            for volume in [1, 0.5] {
+                do {
+                    try await NotificationSystemSpeech.speak(text, volume: volume) {
+                        XCTFail("invalid input launched speech")
+                    }
+                    XCTFail("invalid input was accepted at volume \(volume)")
+                } catch {
+                    XCTAssertTrue(error.localizedDescription.contains("invalid or exceed 8 MiB"))
                 }
-                XCTFail("invalid input was accepted")
-            } catch {
-                XCTAssertTrue(error.localizedDescription.contains("invalid or exceed 8 MiB"))
             }
         }
     }
@@ -84,6 +184,14 @@ final class NotificationSystemSpeechTests: XCTestCase {
         }
         XCTAssertFalse(cancelled.isRunning)
         XCTAssertNotEqual(cancelled.terminationStatus, 0)
+    }
+
+    private static func waitUntil(_ condition: @Sendable () -> Bool) async throws -> Bool {
+        for _ in 0..<400 {
+            if condition() { return true }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return condition()
     }
 
     private func process(_ executable: String, _ arguments: [String] = []) -> Process {

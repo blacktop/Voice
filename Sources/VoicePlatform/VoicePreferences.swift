@@ -32,7 +32,12 @@ public struct VoicePreferences: @unchecked Sendable {
             "io.blacktop.Voice.preferences.skipSilentShortMLXAudio"
         static let mlxIdleUnloadMinutes =
             "io.blacktop.Voice.preferences.mlxIdleUnloadMinutes"
+        static let speechVolume =
+            "io.blacktop.Voice.preferences.speechVolume"
     }
+
+    /// The levels Settings offers, as a linear amplitude scale.
+    public static let speechVolumeRange: ClosedRange<Double> = 0.1...1
 
     private let defaults: UserDefaults
 
@@ -76,6 +81,19 @@ public struct VoicePreferences: @unchecked Sendable {
 
     public func setMLXIdleUnloadMinutes(_ minutes: Int) {
         defaults.set(minutes, forKey: Key.mlxIdleUnloadMinutes)
+    }
+
+    /// How loud Voice speaks, relative to the Mac's output volume. Defaults to
+    /// full level; a stored value outside `speechVolumeRange` is clamped to it.
+    public var speechVolume: Double {
+        let stored = defaults.object(forKey: Key.speechVolume) as? Double ?? 1
+        guard stored.isFinite else { return 1 }
+        let range = Self.speechVolumeRange
+        return min(max(stored, range.lowerBound), range.upperBound)
+    }
+
+    public func setSpeechVolume(_ volume: Double) {
+        defaults.set(volume, forKey: Key.speechVolume)
     }
 
     /// The stable identifier for the last successfully selected dictation backend.

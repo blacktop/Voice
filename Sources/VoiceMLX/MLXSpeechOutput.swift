@@ -209,13 +209,14 @@ public actor MLXSpeechOutput: SpeechOutputting {
 
     /// `playbackRate` stretches time without changing pitch: 1.2 reads a
     /// fifth faster and shortens every rest by the same factor.
-    /// `playbackVolume` multiplies the amplitude of each audio sample.
+    /// `playbackVolume` multiplies the amplitude of each audio sample. It is
+    /// read for each generated chunk, so a change reaches audio not yet queued.
     public init(
         checkpoint: MLXSpeechCheckpoint,
         configuration: MLXVoiceConfiguration,
         sampling: MLXTTSSampling = MLXSpeechOutput.defaultSampling,
         playbackRate: Float = 1,
-        playbackVolume: Double = 1,
+        playbackVolume: @escaping @Sendable () -> Double = { 1 },
         onPreparation: @escaping PreparationHandler = { _ in }
     ) {
         self.configuration = configuration
@@ -473,7 +474,7 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
         capacity: SpeechChunkPlayer.maximumScheduledBufferCount
     )
     private let rate: Float
-    private let volume: Double
+    private let volume: @Sendable () -> Double
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
     private var format: AVAudioFormat?
@@ -481,7 +482,7 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
 
     /// `rate` is a playback speed multiplier applied by a pitch-preserving
     /// time stretch; 1 plays the model's audio as generated.
-    init(rate: Float = 1, volume: Double = 1) {
+    init(rate: Float = 1, volume: @escaping @Sendable () -> Double = { 1 }) {
         self.rate = rate
         self.volume = volume
     }
@@ -595,6 +596,7 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
         else {
             throw MLXSpeechRecognizerError.invalidAudioFormat
         }
+        let volume = volume()
         if volume == 1 {
             samples.withUnsafeBufferPointer { pointer in
                 guard let base = pointer.baseAddress else { return }

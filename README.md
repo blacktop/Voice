@@ -178,6 +178,10 @@ its weights are licensed for research and non-commercial use only. See the
 Qwen3 can start playback while it generates the rest of a response. Voice
 processes clone reference clips in memory; they never leave the Mac.
 
+The **Volume** slider in the same section sets how loud Voice speaks, relative
+to the Mac's output volume, for every engine and for Speak in notification
+details. It does not change the system volume.
+
 ## voice-say
 
 Use Voice's local voices from scripts, read Markdown documents aloud, or speak
