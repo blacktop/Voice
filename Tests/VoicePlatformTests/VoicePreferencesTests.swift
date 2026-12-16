@@ -75,6 +75,26 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertEqual(reopened.speechVolume, 0.45)
     }
 
+    func testSpeechSpeedDefaultsToNormalAndReadsAsAnOfferedSpeed() throws {
+        let fixture = try PreferenceFixture()
+        defer { fixture.cleanup() }
+
+        XCTAssertEqual(fixture.preferences.speechSpeed, 1)
+        fixture.preferences.setSpeechSpeed(1.5)
+        let reopened = VoicePreferences(
+            defaults: try XCTUnwrap(UserDefaults(suiteName: fixture.suiteName)))
+        XCTAssertEqual(reopened.speechSpeed, 1.5)
+
+        let key = "io.blacktop.Voice.preferences.speechSpeed"
+        let cases: [(stored: Any, read: Double)] = [
+            (1.3, 1.25), (1.9, 2), (5, 2), (0, 1), (-1, 1), (Double.nan, 1), ("fast", 1),
+        ]
+        for (stored, read) in cases {
+            fixture.defaults.set(stored, forKey: key)
+            XCTAssertEqual(fixture.preferences.speechSpeed, read, "\(stored)")
+        }
+    }
+
     func testStoredSpeechVolumeOutsideTheRangeIsClamped() throws {
         let fixture = try PreferenceFixture()
         defer { fixture.cleanup() }

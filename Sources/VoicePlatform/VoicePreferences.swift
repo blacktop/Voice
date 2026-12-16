@@ -34,10 +34,14 @@ public struct VoicePreferences: @unchecked Sendable {
             "io.blacktop.Voice.preferences.mlxIdleUnloadMinutes"
         static let speechVolume =
             "io.blacktop.Voice.preferences.speechVolume"
+        static let speechSpeed =
+            "io.blacktop.Voice.preferences.speechSpeed"
     }
 
     /// The levels Settings offers, as a linear amplitude scale.
     public static let speechVolumeRange: ClosedRange<Double> = 0.1...1
+    /// The playback speeds Settings offers, as multiples of normal speed.
+    public static let speechSpeeds: [Double] = [1, 1.25, 1.5, 1.75, 2]
 
     private let defaults: UserDefaults
 
@@ -94,6 +98,18 @@ public struct VoicePreferences: @unchecked Sendable {
 
     public func setSpeechVolume(_ volume: Double) {
         defaults.set(volume, forKey: Key.speechVolume)
+    }
+
+    /// How fast Voice speaks, as a multiple of normal speed. Defaults to
+    /// normal; a stored value reads as the nearest of `speechSpeeds`.
+    public var speechSpeed: Double {
+        let stored = defaults.object(forKey: Key.speechSpeed) as? Double ?? 1
+        guard stored.isFinite else { return 1 }
+        return Self.speechSpeeds.min { abs($0 - stored) < abs($1 - stored) } ?? 1
+    }
+
+    public func setSpeechSpeed(_ speed: Double) {
+        defaults.set(speed, forKey: Key.speechSpeed)
     }
 
     /// The stable identifier for the last successfully selected dictation backend.

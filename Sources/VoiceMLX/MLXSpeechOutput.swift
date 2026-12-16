@@ -208,14 +208,15 @@ public actor MLXSpeechOutput: SpeechOutputting {
     private var speakToken: UUID?
 
     /// `playbackRate` stretches time without changing pitch: 1.2 reads a
-    /// fifth faster and shortens every rest by the same factor.
-    /// `playbackVolume` multiplies the amplitude of each audio sample. It is
-    /// read for each generated chunk, so a change reaches audio not yet queued.
+    /// fifth faster and shortens every rest by the same factor. It is read
+    /// when playback starts. `playbackVolume` multiplies the amplitude of each
+    /// audio sample. It is read for each generated chunk, so a change reaches
+    /// audio not yet queued.
     public init(
         checkpoint: MLXSpeechCheckpoint,
         configuration: MLXVoiceConfiguration,
         sampling: MLXTTSSampling = MLXSpeechOutput.defaultSampling,
-        playbackRate: Float = 1,
+        playbackRate: @escaping @Sendable () -> Float = { 1 },
         playbackVolume: @escaping @Sendable () -> Double = { 1 },
         onPreparation: @escaping PreparationHandler = { _ in }
     ) {
@@ -473,7 +474,7 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
     private let bufferQueue = PlaybackBufferQueue(
         capacity: SpeechChunkPlayer.maximumScheduledBufferCount
     )
-    private let rate: Float
+    private let rate: @Sendable () -> Float
     private let volume: @Sendable () -> Double
     private var engine: AVAudioEngine?
     private var node: AVAudioPlayerNode?
@@ -482,7 +483,10 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
 
     /// `rate` is a playback speed multiplier applied by a pitch-preserving
     /// time stretch; 1 plays the model's audio as generated.
-    init(rate: Float = 1, volume: @escaping @Sendable () -> Double = { 1 }) {
+    init(
+        rate: @escaping @Sendable () -> Float = { 1 },
+        volume: @escaping @Sendable () -> Double = { 1 }
+    ) {
         self.rate = rate
         self.volume = volume
     }
@@ -560,6 +564,7 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
         let engine = AVAudioEngine()
         let node = AVAudioPlayerNode()
         engine.attach(node)
+        let rate = rate()
         if rate == 1 {
             engine.connect(node, to: engine.mainMixerNode, format: format)
         } else {

@@ -16,14 +16,16 @@ public enum NotificationSystemSpeech {
     typealias SectionPlayer =
         @Sendable (RenderedSection, @escaping @Sendable () -> Void) async throws -> Void
 
-    /// At full volume say plays each section itself. Below it, say only
-    /// renders each section to a file and afplay plays it at `volume`, because
-    /// some voices, Siri voices among them, ignore say's embedded volume
-    /// command or apply it partway through a clip.
+    /// At full volume and normal speed say plays each section itself.
+    /// Otherwise say only renders each section to a file, and afplay plays it
+    /// at `volume` and `speed` without changing pitch, because some voices,
+    /// Siri voices among them, ignore say's embedded commands or apply them
+    /// partway through a clip.
     public static func speak(
-        _ text: String, volume: Double, onStarted: @escaping @Sendable () -> Void
+        _ text: String, volume: Double, speed: Double,
+        onStarted: @escaping @Sendable () -> Void
     ) async throws {
-        guard volume < 1 else {
+        guard volume < 1 || speed != 1 else {
             try await NotificationSpeechReplay.speak(text, onStarted: onStarted) { chunk, started in
                 try await say(chunk, onStarted: started)
             }
@@ -33,7 +35,7 @@ public enum NotificationSystemSpeech {
             text, onStarted: onStarted,
             render: { section in try await say(section.text, to: section.file) },
             play: { section, started in
-                let process = playCommand(section.file, volume: volume)
+                let process = playCommand(section.file, volume: volume, speed: speed)
                 try await run(process, timeout: timeLimit(section.text), onStarted: started)
             })
     }
@@ -96,8 +98,11 @@ public enum NotificationSystemSpeech {
         return command("/usr/bin/say", arguments, input: input)
     }
 
-    static func playCommand(_ file: URL, volume: Double) -> Process {
-        command("/usr/bin/afplay", ["-v", String(volume), file.path], input: .nullDevice)
+    /// `-q 1` selects afplay's high-quality time stretch.
+    static func playCommand(_ file: URL, volume: Double, speed: Double) -> Process {
+        let rate = speed == 1 ? [] : ["-r", String(speed), "-q", "1"]
+        let arguments = ["-v", String(volume)] + rate + [file.path]
+        return command("/usr/bin/afplay", arguments, input: .nullDevice)
     }
 
     private static func command(

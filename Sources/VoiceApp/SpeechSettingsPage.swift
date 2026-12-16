@@ -196,9 +196,15 @@ private struct SpokenResponseSettingsCard: View {
             }
 
             SpeechVolumeSlider(model: model)
+            Picker("Speed", selection: $model.speechSpeed) {
+                ForEach(VoicePreferences.speechSpeeds, id: \.self) { speed in
+                    Text(speed == 1 ? "Normal" : "\(speed, format: .number)×").tag(speed)
+                }
+            }
             VoiceSupportingText(
-                "How loud Voice speaks, relative to the Mac's output volume. It applies to "
-                    + "spoken responses and to Speak in notification details."
+                "Volume is relative to the Mac's output volume. Speed changes the pace "
+                    + "without changing pitch. Both apply to spoken responses and to Speak "
+                    + "in notification details."
             )
 
             LabeledContent("Engine status") {

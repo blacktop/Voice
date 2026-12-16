@@ -323,9 +323,12 @@ struct VoiceSay: AsyncParsableCommand {
         rexFailure: String?
     ) async throws {
         // The MLX runtime prints model diagnostics to stdout. Speaking produces
-        // no stdout output of its own, so redirect the descriptor to stderr and
-        // keep stdout clean for callers that pipe this command.
-        dup2(STDERR_FILENO, STDOUT_FILENO)
+        // no stdout output of its own, so keep stdout clean for callers that
+        // pipe this command: show the diagnostics on stderr, or drop them under
+        // --quiet.
+        let discard = quiet ? open("/dev/null", O_WRONLY) : -1
+        dup2(discard >= 0 ? discard : STDERR_FILENO, STDOUT_FILENO)
+        if discard >= 0 { close(discard) }
 
         // A queued announcement is stale by the time it is heard, so several
         // firing at once should collapse to one rather than becoming minutes of
@@ -382,7 +385,7 @@ struct VoiceSay: AsyncParsableCommand {
             checkpoint: options.checkpoint,
             configuration: options.configuration,
             sampling: narration.sampling,
-            playbackRate: narration.speed,
+            playbackRate: { [speed = narration.speed] in speed },
             playbackVolume: { [volume = narration.volume] in volume },
             onPreparation: { stage in
                 guard !quiet else { return }

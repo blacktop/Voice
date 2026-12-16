@@ -179,8 +179,9 @@ Qwen3 can start playback while it generates the rest of a response. Voice
 processes clone reference clips in memory; they never leave the Mac.
 
 The **Volume** slider in the same section sets how loud Voice speaks, relative
-to the Mac's output volume, for every engine and for Speak in notification
-details. It does not change the system volume.
+to the Mac's output volume, and **Speed** reads up to twice as fast without
+changing pitch. Both apply to every engine and to Speak in notification
+details, and neither changes a system setting.
 
 ## voice-say
 

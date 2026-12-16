@@ -111,8 +111,8 @@ with every model without relying on the model to follow pace instructions.
 halves the amplitude. Use a number greater than 0 and at most 1 (default
 `1.0`). It applies to arguments, files, stdin, `--stream`, and the optional
 spoken pause cue. It does not change the Mac's system volume. Unlike the voice
-and engine, the Volume setting in Voice's Settings is not inherited; pass
-`--volume` instead.
+and engine, the Volume and Speed settings in Voice's Settings are not
+inherited; pass `--volume` and `--speed` instead.
 
 This option first appears in `voice-say` 0.1.1. Scripts can check whether
 `voice-say --help` lists `--volume` before passing it.

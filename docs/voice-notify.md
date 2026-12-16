@@ -49,12 +49,14 @@ options menu. **Speak** runs macOS `say` without overriding your Read & Speak
 voice or rate. The playback menu also offers **Speak with Selected Voice**,
 which uses the engine chosen in Voice's Speech settings, and **Speak with Apple
 Speech**, which uses Voice's system-voice selection through AVSpeechSynthesizer.
-All three play at the **Volume** set in Voice's Speech settings, a level relative
-to the Mac's output volume that leaves the system volume alone. Below 100%,
-Speak has `say` render each section to a file in a private temporary folder and
-plays it with `afplay` at that level, because some voices, Siri voices among
-them, ignore `say`'s own volume command. The first words take a moment longer
-to start, and each file is deleted once it has played.
+All three play at the **Volume** and **Speed** set in Voice's Speech settings.
+Volume is relative to the Mac's output volume and leaves the system volume
+alone; Speed changes the pace without changing pitch. Below 100% volume or
+above normal speed, Speak has `say` render each section to a file in a private
+temporary folder and plays it with `afplay` at that level and speed, because
+some voices, Siri voices among them, ignore `say`'s own commands. The first
+words take a moment longer to start, and each file is deleted once it has
+played.
 Replay feeds long messages to the chosen engine in short sections, so playback
 can begin before the whole message is processed. Reading a very large message
 can still take hours; Stop cancels the current section and the remaining text.

@@ -24,11 +24,13 @@ final class NotificationSystemSpeechTests: XCTestCase {
         XCTAssertEqual(render.arguments, ["-o", file.path, "-f", "-"])
     }
 
-    func testReducedVolumePlaysThroughAfplayAtThatLevel() {
+    func testRenderedSectionsPlayThroughAfplayAtTheChosenLevelAndSpeed() {
         let file = URL(fileURLWithPath: "/private/tmp/voice-speech-test/1.aiff")
-        let command = NotificationSystemSpeech.playCommand(file, volume: 0.45)
-        XCTAssertEqual(command.executableURL?.path, "/usr/bin/afplay")
-        XCTAssertEqual(command.arguments, ["-v", "0.45", file.path])
+        let quieter = NotificationSystemSpeech.playCommand(file, volume: 0.45, speed: 1)
+        XCTAssertEqual(quieter.executableURL?.path, "/usr/bin/afplay")
+        XCTAssertEqual(quieter.arguments, ["-v", "0.45", file.path])
+        let faster = NotificationSystemSpeech.playCommand(file, volume: 1, speed: 1.5)
+        XCTAssertEqual(faster.arguments, ["-v", "1.0", "-r", "1.5", "-q", "1", file.path])
     }
 
     func testRenderedReplayRendersAheadInGrowingSectionsAndCleansUp() async throws {
@@ -120,12 +122,12 @@ final class NotificationSystemSpeechTests: XCTestCase {
     func testInputIsValidatedBeforeLaunchingSpeech() async {
         let invalid = ["", "embedded\0null", String(repeating: "a", count: 8 * 1024 * 1024 + 1)]
         for text in invalid {
-            for volume in [1, 0.5] {
+            for (volume, speed) in [(1.0, 1.0), (0.5, 1.0), (1.0, 1.5)] {
                 do {
-                    try await NotificationSystemSpeech.speak(text, volume: volume) {
+                    try await NotificationSystemSpeech.speak(text, volume: volume, speed: speed) {
                         XCTFail("invalid input launched speech")
                     }
-                    XCTFail("invalid input was accepted at volume \(volume)")
+                    XCTFail("invalid input was accepted at volume \(volume), speed \(speed)")
                 } catch {
                     XCTAssertTrue(error.localizedDescription.contains("invalid or exceed 8 MiB"))
                 }

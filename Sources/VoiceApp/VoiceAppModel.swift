@@ -277,6 +277,11 @@ final class VoiceAppModel {
             preferences.setSpeechVolume(speechVolume)
         }
     }
+    var speechSpeed = 1.0 {
+        didSet {
+            preferences.setSpeechSpeed(speechSpeed)
+        }
+    }
     var historyEnabled = false {
         didSet {
             historyEventID &+= 1
@@ -431,9 +436,9 @@ final class VoiceAppModel {
     }
     init(preferences: VoicePreferences = VoicePreferences()) {
         self.preferences = preferences
-        systemSpeechOutput = AppleSpeechOutput(playbackVolume: { [preferences] in
-            Float(preferences.speechVolume)
-        })
+        systemSpeechOutput = AppleSpeechOutput(
+            playbackVolume: { [preferences] in Float(preferences.speechVolume) },
+            playbackSpeed: { [preferences] in Float(preferences.speechSpeed) })
         // @Observable rewrites this into a computed property, so unlike a plain
         // stored property the assignment does run didSet: the injector is
         // configured and the value is written back to preferences here.
@@ -444,6 +449,7 @@ final class VoiceAppModel {
         )
         skipSilentShortMLXAudio = preferences.skipSilentShortMLXAudio
         speechVolume = preferences.speechVolume
+        speechSpeed = preferences.speechSpeed
         mlxIdleUnloadDelay =
             MLXIdleUnloadDelay(rawValue: preferences.mlxIdleUnloadMinutes) ?? .never
         let restoredBackend =
@@ -1088,7 +1094,8 @@ final class VoiceAppModel {
             switch voice {
             case .system:
                 try await NotificationSystemSpeech.speak(
-                    text, volume: speechVolume, onStarted: onPlaybackStarted)
+                    text, volume: speechVolume, speed: speechSpeed,
+                    onStarted: onPlaybackStarted)
             case .appleSpeech, .selected:
                 let output: any SpeechOutputting =
                     voice == .appleSpeech ? systemSpeechOutput : speechRouter
@@ -1294,6 +1301,7 @@ final class VoiceAppModel {
         let engine = MLXSpeechOutput(
             checkpoint: checkpoint,
             configuration: configuration,
+            playbackRate: { [preferences] in Float(preferences.speechSpeed) },
             playbackVolume: { [preferences] in preferences.speechVolume },
             onPreparation: { [weak self] stage in
                 Task { @MainActor [weak self] in

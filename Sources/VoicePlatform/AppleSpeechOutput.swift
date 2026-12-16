@@ -6,6 +6,7 @@ import VoiceCore
 public final class AppleSpeechOutput: NSObject, SpeechOutputting {
     private let synthesizer = AVSpeechSynthesizer()
     private let playbackVolume: @Sendable () -> Float
+    private let playbackSpeed: @Sendable () -> Float
     private var activeUtterance: AVSpeechUtterance?
     private var completion: CheckedContinuation<Void, Error>?
     private var playbackStarted: (@Sendable () -> Void)?
@@ -29,9 +30,14 @@ public final class AppleSpeechOutput: NSObject, SpeechOutputting {
         self.init(playbackVolume: { 1 })
     }
 
-    /// `playbackVolume` is read for each utterance; one already speaking keeps its level.
-    public init(playbackVolume: @escaping @Sendable () -> Float) {
+    /// Both are read for each utterance; one already speaking keeps its level
+    /// and speed. `playbackSpeed` is a multiple of Voice's normal speaking rate.
+    public init(
+        playbackVolume: @escaping @Sendable () -> Float,
+        playbackSpeed: @escaping @Sendable () -> Float = { 1 }
+    ) {
         self.playbackVolume = playbackVolume
+        self.playbackSpeed = playbackSpeed
         super.init()
         synthesizer.delegate = delegateProxy
     }
@@ -72,7 +78,7 @@ public final class AppleSpeechOutput: NSObject, SpeechOutputting {
                 Self.bestAvailableEnglishVoice
                 ?? AVSpeechSynthesisVoice(language: "en-US")
         }
-        utterance.rate = 0.52
+        utterance.rate = Self.utteranceRate(speed: playbackSpeed())
         let volume = playbackVolume()
         if volume != 1 { utterance.volume = volume }
         activeUtterance = utterance
@@ -107,6 +113,18 @@ public final class AppleSpeechOutput: NSObject, SpeechOutputting {
         // orphaned utterance eventually starts.
         synthesizer.stopSpeaking(at: .immediate)
         continuation?.resume(throwing: CancellationError())
+    }
+
+    /// Voice's normal rate, slightly above AVSpeechSynthesizer's default.
+    nonisolated static let normalRate: Float = 0.52
+
+    /// Above the default rate of 0.5, speaking speed grows almost linearly:
+    /// each 1/6 of rate adds about one times normal speed, up to roughly 4x
+    /// at the maximum of 1 (measured with a Premium voice on macOS 27).
+    nonisolated static func utteranceRate(speed: Float) -> Float {
+        let normalSpeed = 1 + 6 * (normalRate - AVSpeechUtteranceDefaultSpeechRate)
+        let rate = normalRate + normalSpeed * (speed - 1) / 6
+        return min(rate, AVSpeechUtteranceMaximumSpeechRate)
     }
 
     public static var availableVoices: [AVSpeechSynthesisVoice] {
