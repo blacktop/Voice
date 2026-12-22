@@ -257,6 +257,7 @@ final class VoiceAppModel {
     var defaultAudioInputIsBluetooth = false
     var accessibilityGranted = VoicePermissions.hasAccessibilityAccess(prompt: false)
     var inputMonitoringGranted = VoicePermissions.hasInputMonitoringAccess
+    let launchAtLogin = LaunchAtLogin()
     var lexiconCount = 0
     var compatibilityInsertionEnabled = true {
         didSet {
@@ -490,6 +491,8 @@ final class VoiceAppModel {
             for await _ in activations {
                 guard let self else { return }
                 refreshPermissionsAndHotkey()
+                // The user may have changed it in System Settings meanwhile.
+                launchAtLogin.refresh()
             }
         }
         Task { @MainActor [weak self] in

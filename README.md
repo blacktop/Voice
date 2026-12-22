@@ -83,6 +83,9 @@ accept a different bin directory as an argument.
 If an older copy takes precedence on PATH, invoke the new tools explicitly as
 `~/.local/bin/voice-say` or `~/.local/bin/voice-notify`.
 
+To have Voice in the menu bar after you log in, turn on **Open Voice at login**
+in Settings › General.
+
 For development, `just build` makes a Debug build and `just release-signed`
 makes a signed Release build without installing it. `just build`, `just test`,
 and `just release` use ad-hoc signing when no team or valid signing identity

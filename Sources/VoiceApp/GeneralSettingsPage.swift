@@ -1,4 +1,5 @@
 import SwiftUI
+import VoicePlatform
 
 struct GeneralSettingsPage: View {
     @Bindable var model: VoiceAppModel
@@ -115,7 +116,44 @@ struct GeneralSettingsPage: View {
                     "Raw microphone audio is never retained. Session export is always explicit."
                 )
             }
+
+            VoiceSectionCard(
+                "Startup",
+                detail: "Have Voice in the menu bar as soon as you log in.",
+                systemImage: "power"
+            ) {
+                LaunchAtLoginControls(launchAtLogin: model.launchAtLogin)
+            }
         }
+    }
+}
+
+private struct LaunchAtLoginControls: View {
+    @Bindable var launchAtLogin: LaunchAtLogin
+
+    var body: some View {
+        Toggle("Open Voice at login", isOn: $launchAtLogin.isEnabled)
+
+        if launchAtLogin.state == .needsApproval {
+            Label(
+                "macOS will not open Voice at login until you allow it in Login Items.",
+                systemImage: "exclamationmark.triangle.fill"
+            )
+            .font(.caption)
+            .foregroundStyle(.orange)
+            Button("Open Login Items Settings", action: launchAtLogin.openSystemSettings)
+        }
+
+        if let error = launchAtLogin.errorMessage {
+            Text(error)
+                .font(.caption)
+                .foregroundStyle(.red)
+        }
+
+        VoiceSupportingText(
+            "Off by default. This is the same setting as Voice's entry in System Settings "
+                + "› General › Login Items & Extensions."
+        )
     }
 }
 
