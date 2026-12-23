@@ -15,11 +15,13 @@ concurrency:
 jobs:
   build-and-test:
     # Voice needs the macOS 27 SDK (SpeechAnalyzer, `anyAppleOS 27`), which the
-    # macos-26 image does not carry. The xcode-27 preview image defaults to the
-    # current Xcode 27 beta, so DEVELOPER_DIR is deliberately unset: the beta's
-    # path changes with every seed, and only /Applications/Xcode.app is stable.
+    # macos-26 image does not carry. The per-app Accessibility constants need the
+    # 27.3 SDK, and the image still defaults to Xcode 27.1. Drop DEVELOPER_DIR
+    # once the default is 27.3 or later.
     runs-on: xcode-27
     timeout-minutes: 90
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -183,7 +183,12 @@ public struct VoicePresentation: Sendable {
     public let message: String
     public let isConnectedPlanning: Bool
     public let cleanupSource: CleanedPrompt.Source?
-    public let revision: UInt64
+    /// Whether the user can fix this failure on the Accessibility page of
+    /// System Settings.
+    public let needsAccessibilitySettings: Bool
+    /// Stamped by the session when it publishes; 0 for a presentation the app
+    /// makes itself.
+    public var revision: UInt64 = 0
 
     public init(
         phase: VoiceSessionPhase,
@@ -191,14 +196,14 @@ public struct VoicePresentation: Sendable {
         message: String = "",
         isConnectedPlanning: Bool = false,
         cleanupSource: CleanedPrompt.Source? = nil,
-        revision: UInt64 = 0
+        needsAccessibilitySettings: Bool = false
     ) {
         self.phase = phase
         self.transcript = transcript
         self.message = message
         self.isConnectedPlanning = isConnectedPlanning
         self.cleanupSource = cleanupSource
-        self.revision = revision
+        self.needsAccessibilitySettings = needsAccessibilitySettings
     }
 
     public static let idle = VoicePresentation(phase: .idle, message: "Ready")

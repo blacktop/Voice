@@ -4,6 +4,19 @@ import VoicePlatform
 struct GeneralSettingsPage: View {
     @Bindable var model: VoiceAppModel
 
+    /// What the user still has to allow, or nil when Voice may control every app.
+    private var accessibilityHint: String? {
+        switch model.accessibilityAccess {
+        case .allApps:
+            nil
+        case .chosenApps:
+            "Voice can type only into the apps you have allowed. To add another, open "
+                + "Voice's entry in System & App Protection Override."
+        case .denied:
+            "Voice cannot type into any app until you allow it in System Settings."
+        }
+    }
+
     var body: some View {
         VStack(spacing: VoiceVisualStyle.sectionSpacing) {
             VoiceSectionCard(
@@ -18,12 +31,23 @@ struct GeneralSettingsPage: View {
                     )
                     PermissionStatusRow(
                         title: "Accessibility",
-                        granted: model.accessibilityGranted
+                        granted: model.accessibilityAccess != .denied,
+                        grantedLabel: model.accessibilityAccess == .chosenApps
+                            ? "Chosen apps only" : "Granted"
                     )
                     PermissionStatusRow(
                         title: "Input Monitoring",
                         granted: model.inputMonitoringGranted
                     )
+                }
+
+                if let accessibilityHint {
+                    HStack(alignment: .firstTextBaseline, spacing: 12) {
+                        Button(
+                            "Open Accessibility Settings",
+                            action: VoicePermissions.openAccessibilitySettings)
+                        VoiceSupportingText(accessibilityHint)
+                    }
                 }
 
                 HStack(alignment: .firstTextBaseline, spacing: 12) {
@@ -160,13 +184,14 @@ private struct LaunchAtLoginControls: View {
 private struct PermissionStatusRow: View {
     let title: String
     let granted: Bool
+    var grantedLabel = "Granted"
 
     var body: some View {
         HStack {
             Text(title)
             Spacer()
             Label(
-                granted ? "Granted" : "Required",
+                granted ? grantedLabel : "Required",
                 systemImage: granted ? "checkmark.circle.fill" : "exclamationmark.circle.fill"
             )
             .foregroundStyle(granted ? .green : .orange)

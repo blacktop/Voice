@@ -856,7 +856,9 @@ public actor VoiceSession {
                 phase: .failed,
                 transcript: assembler.transcript.text,
                 message: error.localizedDescription,
-                isConnectedPlanning: connected
+                isConnectedPlanning: connected,
+                needsAccessibilitySettings: (error as? TargetInjectionError)?
+                    .needsAccessibilitySettings ?? false
             )
         )
         assembler.reset()
@@ -869,16 +871,9 @@ public actor VoiceSession {
 
     private func publish(_ presentation: VoicePresentation) {
         presentationRevision &+= 1
-        onPresentation(
-            .init(
-                phase: presentation.phase,
-                transcript: presentation.transcript,
-                message: presentation.message,
-                isConnectedPlanning: presentation.isConnectedPlanning,
-                cleanupSource: presentation.cleanupSource,
-                revision: presentationRevision
-            )
-        )
+        var presentation = presentation
+        presentation.revision = presentationRevision
+        onPresentation(presentation)
     }
 
     private func ensureActive(_ captureID: UUID) throws {

@@ -255,7 +255,7 @@ final class VoiceAppModel {
     var microphoneGranted = VoicePermissions.hasMicrophoneAccess
     var defaultAudioInputName = "System default input"
     var defaultAudioInputIsBluetooth = false
-    var accessibilityGranted = VoicePermissions.hasAccessibilityAccess(prompt: false)
+    var accessibilityAccess = VoicePermissions.accessibilityAccess
     var inputMonitoringGranted = VoicePermissions.hasInputMonitoringAccess
     let launchAtLogin = LaunchAtLogin()
     var lexiconCount = 0
@@ -739,7 +739,7 @@ final class VoiceAppModel {
 
     func refreshPermissionsAndHotkey() {
         microphoneGranted = VoicePermissions.hasMicrophoneAccess
-        accessibilityGranted = VoicePermissions.hasAccessibilityAccess(prompt: false)
+        accessibilityAccess = VoicePermissions.accessibilityAccess
         inputMonitoringGranted = VoicePermissions.hasInputMonitoringAccess
         refreshDefaultAudioInput()
         guard inputMonitoringGranted else {

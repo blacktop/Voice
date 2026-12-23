@@ -36,8 +36,8 @@ each backend can read, send, and retain.
 ## Requirements
 
 - To run: an Apple Silicon Mac on macOS 26 or later.
-- To build: Xcode 27 with the macOS 27 SDK. Xcode 26.x can't compile the
-  newer Speech APIs used here.
+- To build: Xcode 27.3 or later, for the macOS 27.3 SDK. Older versions lack
+  the per-app Accessibility and Speech APIs used here.
 
 ## Build and install
 
@@ -112,6 +112,12 @@ Grant Microphone, Accessibility, and Input Monitoring from Voice's Settings.
 If the Event tap row does not read **Ready** after you change Privacy &
 Security, quit and reopen Voice. Then focus a text field, hold Right Option
 until the overlay says **Listening**, speak, and release.
+
+Since macOS 27.3 you choose which apps Voice may type into. In System Settings ›
+Privacy & Security › System & App Protection Override, select Voice, or add it
+with **+** if it isn't listed. Then add each app and set it to **Always**, or
+allow every app at once. macOS doesn't ask when an app is missing from the list.
+Voice names the app it couldn't reach and offers a button that opens the page.
 
 Voice tries Accessibility insertion first, except that ChatGPT uses its native
 Paste command when compatibility insertion is enabled. Rex, Safari, and Brave

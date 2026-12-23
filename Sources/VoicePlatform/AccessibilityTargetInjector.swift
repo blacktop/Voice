@@ -5,6 +5,7 @@ import os
 
 public enum TargetInjectionError: LocalizedError, Sendable {
     case accessibilityPermissionRequired
+    case applicationNotAllowed(name: String)
     case focusedApplicationUnavailable
     case focusedElementUnavailable
     case targetChanged
@@ -17,6 +18,9 @@ public enum TargetInjectionError: LocalizedError, Sendable {
         switch self {
         case .accessibilityPermissionRequired:
             "Accessibility permission is required to insert dictated text."
+        case .applicationNotAllowed(let name):
+            "macOS isn't letting Voice control \(name). In System Settings, add it under "
+                + "Voice and choose Always."
         case .focusedApplicationUnavailable:
             "Voice could not identify the focused application."
         case .focusedElementUnavailable:
@@ -31,6 +35,17 @@ public enum TargetInjectionError: LocalizedError, Sendable {
             "Voice will not use the clipboard to insert into a secure text field."
         case .insertionFailed(let error):
             "The target rejected text insertion (AX error \(error.rawValue))."
+        }
+    }
+
+    var needsAccessibilitySettings: Bool {
+        switch self {
+        case .accessibilityPermissionRequired, .applicationNotAllowed:
+            true
+        case .focusedApplicationUnavailable, .focusedElementUnavailable, .targetChanged,
+            .targetChangedDuringInsertion, .insertionInterrupted, .secureTextField,
+            .insertionFailed:
+            false
         }
     }
 }
@@ -231,7 +246,8 @@ public final class AccessibilityTargetInjector: TargetInjecting {
         _ = resetDiagnostics()
         guard VoicePermissions.hasAccessibilityAccess(prompt: true) else {
             Self.logger.error("capture failed: Accessibility permission is unavailable")
-            throw TargetInjectionError.accessibilityPermissionRequired
+            throw Self.accessDenial(for: NSWorkspace.shared.frontmostApplication)
+                ?? .accessibilityPermissionRequired
         }
         let system = AXUIElementCreateSystemWide()
         guard
@@ -241,16 +257,16 @@ public final class AccessibilityTargetInjector: TargetInjecting {
             )
         else {
             Self.logger.error("capture failed: focused application is unavailable")
-            throw TargetInjectionError.focusedApplicationUnavailable
+            throw Self.accessDenial(for: NSWorkspace.shared.frontmostApplication)
+                ?? .focusedApplicationUnavailable
         }
         var pid: pid_t = 0
         guard AXUIElementGetPid(application, &pid) == .success, pid != 0 else {
             Self.logger.error("capture failed: focused application PID is unavailable")
             throw TargetInjectionError.focusedApplicationUnavailable
         }
-        let bundleIdentifier = NSRunningApplication(
-            processIdentifier: pid
-        )?.bundleIdentifier
+        let runningApplication = NSRunningApplication(processIdentifier: pid)
+        let bundleIdentifier = runningApplication?.bundleIdentifier
         guard
             let element = Self.elementAttribute(
                 kAXFocusedUIElementAttribute,
@@ -260,7 +276,7 @@ public final class AccessibilityTargetInjector: TargetInjecting {
             Self.logger.error(
                 "capture failed: focused element unavailable in \(bundleIdentifier ?? "?", privacy: .public)"
             )
-            throw TargetInjectionError.focusedElementUnavailable
+            throw Self.accessDenial(for: runningApplication) ?? .focusedElementUnavailable
         }
         let fingerprint = Self.fingerprint(of: element)
         Self.logger.info(
@@ -277,6 +293,24 @@ public final class AccessibilityTargetInjector: TargetInjecting {
             window: Self.elementAttribute(kAXWindowAttribute, from: element),
             fingerprint: fingerprint
         )
+    }
+
+    /// Explains a failed capture when the cause is that the user has not let
+    /// Voice control this app, or returns nil when that is not the cause.
+    ///
+    /// Asked only after a request has failed: macOS documents the answer as
+    /// advisory, so it must not stop a capture that would have worked.
+    private static func accessDenial(
+        for application: NSRunningApplication?
+    ) -> TargetInjectionError? {
+        guard #available(macOS 27.3, *),
+            let application, application != .current,
+            let bundleIdentifier = application.bundleIdentifier,
+            !VoicePermissions.hasAccessibilityAccess(
+                to: bundleIdentifier as CFString, prompt: true)
+        else { return nil }
+        logger.error("macOS denies access to \(bundleIdentifier, privacy: .public)")
+        return .applicationNotAllowed(name: application.localizedName ?? bundleIdentifier)
     }
 
     public func insert(_ text: String, into target: InputTarget) async throws {

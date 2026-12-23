@@ -461,6 +461,33 @@ final class VoiceSessionTests: XCTestCase {
         }
     }
 
+    func testAnAppVoiceMayNotControlIsNamedAndOffersSettings() async throws {
+        let failure = try await failedPresentation(for: .applicationNotAllowed(name: "ChatGPT"))
+
+        XCTAssertTrue(failure.message.contains("ChatGPT"), failure.message)
+        XCTAssertTrue(failure.needsAccessibilitySettings)
+    }
+
+    func testAFailureSettingsCannotFixOffersNoSettings() async throws {
+        let failure = try await failedPresentation(for: .focusedElementUnavailable)
+
+        XCTAssertFalse(failure.needsAccessibilitySettings)
+    }
+
+    private func failedPresentation(
+        for error: TargetInjectionError
+    ) async throws -> VoicePresentation {
+        let presentations = AsyncStream<VoicePresentation>.makeStream()
+        let session = makeSession(
+            injector: FailingTargetInjector(error: error),
+            onPresentation: { presentations.continuation.yield($0) }
+        )
+        await session.beginDictation(mode: .conservative)
+        presentations.continuation.finish()
+        let failure = await presentations.stream.first { $0.phase == .failed }
+        return try XCTUnwrap(failure)
+    }
+
     private var configuration: AgentConfiguration {
         AgentConfiguration(
             executableURL: URL(fileURLWithPath: "/usr/bin/true"),
@@ -470,16 +497,18 @@ final class VoiceSessionTests: XCTestCase {
 
     private func makeSession(
         recognizer: any SpeechRecognizing = TestSpeechRecognizer(text: "unused"),
+        injector: any TargetInjecting = FailingTargetInjector(),
         speechOutput: any SpeechOutputting = TestSpeechOutput(),
-        historyStore: EncryptedHistoryStore? = nil
+        historyStore: EncryptedHistoryStore? = nil,
+        onPresentation: @escaping VoiceSession.PresentationHandler = { _ in }
     ) -> VoiceSession {
         VoiceSession(
             recognizer: recognizer,
             cleaner: TestPromptCleaner(),
-            injector: UnusedTargetInjector(),
+            injector: injector,
             speechOutput: speechOutput,
             historyStore: historyStore,
-            onPresentation: { _ in }
+            onPresentation: onPresentation
         )
     }
 }
@@ -496,16 +525,14 @@ private struct TestPromptCleaner: PromptCleaning {
     }
 }
 
-private struct UnusedTargetInjector: TargetInjecting {
-    @MainActor
-    func captureTarget() throws -> InputTarget {
-        throw VoiceCoreError.unavailable("The test does not use a focused target.")
-    }
+private struct FailingTargetInjector: TargetInjecting {
+    var error: any Error = VoiceCoreError.unavailable("The test does not use a focused target.")
 
     @MainActor
-    func insert(_: String, into _: InputTarget) async throws {
-        throw VoiceCoreError.unavailable("The test does not insert text.")
-    }
+    func captureTarget() throws -> InputTarget { throw error }
+
+    @MainActor
+    func insert(_: String, into _: InputTarget) async throws { throw error }
 }
 
 private actor TestSpeechRecognizer: SpeechRecognizing {

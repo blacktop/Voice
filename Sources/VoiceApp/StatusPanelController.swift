@@ -1,6 +1,7 @@
 import AppKit
 import SwiftUI
 import VoiceCore
+import VoicePlatform
 
 @MainActor
 final class StatusPanelController {
@@ -30,7 +31,8 @@ final class StatusPanelController {
         position(panel)
         panel.orderFrontRegardless()
         if presentation.phase == .failed {
-            scheduleHide(panel, after: .seconds(5))
+            // Leave time to read the instructions and reach the button.
+            scheduleHide(panel, after: .seconds(presentation.needsAccessibilitySettings ? 12 : 5))
         }
     }
 
@@ -108,11 +110,20 @@ struct StatusOverlayView: View {
                     Text(title)
                         .font(.headline)
                     Spacer()
-                    Text(boundaryLabel)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(
-                            boundaryColor
+                    if presentation.needsAccessibilitySettings {
+                        Button(
+                            "Open Settings", action: VoicePermissions.openAccessibilitySettings
                         )
+                        .controlSize(.small)
+                        // The panel never becomes key, so every click is a first click.
+                        .allowsWindowActivationEvents()
+                    } else {
+                        Text(boundaryLabel)
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(
+                                boundaryColor
+                            )
+                    }
                 }
                 Text(detail)
                     .font(.callout)
