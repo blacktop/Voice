@@ -206,6 +206,12 @@ public struct VoicePresentation: Sendable {
         self.needsAccessibilitySettings = needsAccessibilitySettings
     }
 
+    /// How long a failure stays on screen: enough to read the instructions and
+    /// reach the button, if there is one.
+    public var failureReadingTime: Duration {
+        .seconds(needsAccessibilitySettings ? 12 : 5)
+    }
+
     public static let idle = VoicePresentation(phase: .idle, message: "Ready")
 }
 

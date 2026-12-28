@@ -36,6 +36,8 @@ targets:
     platform: macOS
     sources:
       - Sources/VoiceNotifications
+    dependencies:
+      - target: VoiceCore
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.blacktop.Voice.notifications
@@ -188,6 +190,7 @@ targets:
       - Sources/VoiceNotify
     dependencies:
       - target: VoiceNotifications
+      - target: VoiceCore
       - package: swift-argument-parser
         product: ArgumentParser
     settings:
@@ -205,6 +208,7 @@ targets:
       - path: Sources/VoiceApp/NotificationTextView.swift
     dependencies:
       - target: VoiceNotifications
+      - target: VoiceCore
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -217,6 +221,7 @@ targets:
       - path: Sources/VoiceNotify/NotificationDetailsInput.swift
     dependencies:
       - target: VoiceNotifications
+      - target: VoiceCore
       - package: swift-argument-parser
         product: ArgumentParser
     settings:
@@ -232,6 +237,7 @@ targets:
       - path: Sources/VoiceSay/VoiceSayInput.swift
       - path: Sources/VoiceSay/VoiceSayTerminal.swift
       - path: Sources/VoiceSay/VoiceSayNotifications.swift
+      - path: Sources/VoiceSay/NarrationProgress.swift
       # Compiled in so validate(), parseVoice, and the ArgumentParser
       # configuration are reachable from tests; a .captureForPassthrough
       # regression here silently turned --help into speech once.

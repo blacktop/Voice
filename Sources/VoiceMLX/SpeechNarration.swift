@@ -37,6 +37,8 @@ public struct SpeechNarrationBlock: Equatable, Sendable {
 
 /// One synthesis call: a segment of text in the voice its role was cast with.
 struct SpeechUtterance: Sendable {
+    /// Which of the narrated blocks this belongs to.
+    let block: Int
     let text: String
     let role: SpeechNarrationRole
     let request: MLXTTSVoiceRequest
@@ -64,6 +66,8 @@ public enum SpeechSegmentSkipReason: String, Sendable {
 protocol SpeechChunkPlaying: Sendable {
     func enqueue(samples: [Float], sampleRate: Double) async throws
     func awaitPlaybackCompletion() async throws
+    /// See `PlaybackBufferQueue.mark(_:)`.
+    func mark(_ action: @escaping @Sendable () -> Void)
     func stop()
     func togglePause() -> Bool
     var idleSeconds: Double { get }
@@ -92,6 +96,7 @@ enum SpeechNarration {
         streaming: Bool,
         onTiming: @Sendable (SpeechSegmentTiming) -> Void,
         onSkipped: @Sendable (Int, SpeechSegmentSkipReason) -> Void,
+        onBlock: @escaping @Sendable (Int) -> Void = { _ in },
         onPlaybackStarted: @escaping @Sendable () -> Void = {}
     ) async throws {
         var producedAudio = false
@@ -99,6 +104,7 @@ enum SpeechNarration {
         let playback = PlaybackStart(onPlaybackStarted)
         for (index, utterance) in utterances.enumerated() {
             try Task.checkCancellation()
+            player.mark { onBlock(utterance.block) }
             do {
                 let timing = try await render(
                     utterance, index: index + 1, runtime: runtime, player: player,

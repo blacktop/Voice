@@ -161,6 +161,24 @@ final class VoiceSayCommandTests: XCTestCase {
         }
     }
 
+    func testSystemEngineTakesAnyVoiceNameButNoModelOptions() throws {
+        let command = try VoiceSay.parse(["--engine", "system", "--voice", "Samantha", "hello"])
+        XCTAssertEqual(command.voice, "Samantha")
+        for option in [["--tier", "small"], ["--style", "calm"], ["--seed", "1"], ["--timings"]] {
+            XCTAssertThrowsError(try VoiceSay.parse(["--engine", "system"] + option + ["hello"])) {
+                XCTAssertTrue(VoiceSay.message(for: $0).contains(option[0]))
+            }
+        }
+    }
+
+    func testPlayTakesARecordingAndNothingToSay() throws {
+        let command = try VoiceSay.parse(["--play", "/tmp/clip.aiff", "--volume", "0.5", "--wait"])
+        XCTAssertEqual(command.play, "/tmp/clip.aiff")
+        for extra in [["hello"], ["--voice", "Ryan"], ["--notify"], ["--seed", "1"]] {
+            XCTAssertThrowsError(try VoiceSay.parse(["--play", "/tmp/clip.aiff"] + extra))
+        }
+    }
+
     func testVoiceMatchingIsCaseInsensitive() throws {
         for name in ["aiden", "AIDEN", "Aiden"] {
             XCTAssertNoThrow(try parse(["--voice", name, "hi"]), "rejected \(name)")

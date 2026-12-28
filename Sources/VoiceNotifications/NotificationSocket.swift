@@ -3,6 +3,7 @@ import Darwin
 import Foundation
 import Security
 import Synchronization
+import VoiceCore
 
 /// Socket and tmux calls block in poll() for seconds at a time. Running them
 /// on a GCD worker keeps a stalled peer from holding one of the few threads in
@@ -352,6 +353,8 @@ public enum NotificationClient {
         case .configurePush(let configuration):
             try configuration.validate()
             return (request, nil)
+        case .speechTurn:
+            throw VoiceNotificationError("a speech turn is not a notification")
         }
     }
 
@@ -516,10 +519,12 @@ final class NotificationServer {
     init(
         path requestedPath: String? = nil,
         clientIdentity: NotificationAppIdentity? = nil,
+        speechScheduler: SpeechScheduler? = nil,
         handler: @escaping @Sendable (NotificationRPCRequest) async -> NotificationRPCResponse
     )
         throws
     {
+        Self.raiseFileLimit()
         let clientIdentity = try clientIdentity ?? NotificationAppIdentity.currentTeam()
         let path = try requestedPath ?? NotificationSocket.path()
         let lock = open(path + ".lock", O_CREAT | O_RDWR | O_NOFOLLOW | O_CLOEXEC, 0o600)
@@ -547,7 +552,7 @@ final class NotificationServer {
                 }
             }
             guard try NotificationSocket.address(path, { bind(descriptor, $0, $1) }) == 0,
-                chmod(path, 0o600) == 0, listen(descriptor, 8) == 0
+                chmod(path, 0o600) == 0, listen(descriptor, SOMAXCONN) == 0
             else { throw VoiceNotificationError("cannot listen for Voice notifications") }
         } catch {
             if descriptor >= 0 { close(descriptor) }
@@ -562,33 +567,44 @@ final class NotificationServer {
         source.setEventHandler {
             for _ in 0..<16 {
                 let peer = accept(listener, nil, nil)
-                guard peer >= 0 else { return }
-                guard NotificationSocket.sameUser(peer), capacity.wait(timeout: .now()) == .success
-                else {
+                guard peer >= 0 else {
+                    // The caller stays queued, so this handler runs again at once.
+                    if errno == EMFILE || errno == ENFILE { usleep(100_000) }
+                    return
+                }
+                guard NotificationSocket.sameUser(peer) else {
                     close(peer)
                     continue
                 }
+                // Callers beyond the limit stay queued. Hanging up on them would
+                // lose a notification, or let speech start over a dictation.
+                capacity.wait()
                 Task.detached {
-                    defer {
-                        close(peer)
-                        capacity.signal()
+                    defer { close(peer) }
+                    // Peer disconnects and malformed frames are isolated to this
+                    // connection. Never log request contents.
+                    let request = try? await BlockingCall.run {
+                        try clientIdentity.verify(peer)
+                        try NotificationSocket.prepare(peer)
+                        let deadline = ContinuousClock.now.advanced(by: .seconds(10))
+                        return try NotificationSocket.receive(
+                            NotificationRPCRequest.self, from: peer, until: deadline)
                     }
-                    do {
-                        let request = try await BlockingCall.run {
-                            try clientIdentity.verify(peer)
-                            try NotificationSocket.prepare(peer)
-                            let deadline = ContinuousClock.now.advanced(by: .seconds(10))
-                            return try NotificationSocket.receive(
-                                NotificationRPCRequest.self, from: peer, until: deadline)
-                        }
+                    // Only requests still being read count towards the limit. A
+                    // turn lasts as long as speech does, and a slow push server
+                    // must not keep a turn from being asked for.
+                    capacity.signal()
+                    switch request {
+                    case nil: break
+                    case .speechTurn(let wait):
+                        guard let speechScheduler else { break }
+                        await SpeechTurnServer.serve(peer, wait: wait, scheduler: speechScheduler)
+                    case .some(let request):
                         let response = await handler(request)
-                        try await BlockingCall.run {
+                        try? await BlockingCall.run {
                             try NotificationSocket.send(
                                 response, to: peer, until: .now.advanced(by: .seconds(5)))
                         }
-                    } catch {
-                        // Peer disconnects and malformed frames are isolated to
-                        // this bounded connection. Never log request contents.
                     }
                 }
             }
@@ -603,4 +619,13 @@ final class NotificationServer {
     }
 
     deinit { source.cancel() }
+
+    /// Every program waiting to speak holds a connection, and macOS starts an
+    /// app with room for only 256 open files.
+    private static func raiseFileLimit() {
+        var limit = rlimit()
+        guard getrlimit(RLIMIT_NOFILE, &limit) == 0, limit.rlim_cur < 4_096 else { return }
+        limit.rlim_cur = min(4_096, limit.rlim_max)
+        setrlimit(RLIMIT_NOFILE, &limit)
+    }
 }

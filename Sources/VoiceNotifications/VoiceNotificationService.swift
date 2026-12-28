@@ -2,12 +2,14 @@ import AppKit
 import Foundation
 import OSLog
 import UserNotifications
+import VoiceCore
 
 @MainActor
 public final class VoiceNotificationAppDelegate: NSObject, NSApplicationDelegate,
     UNUserNotificationCenterDelegate
 {
     private var server: NotificationServer?
+    private var speechScheduler: SpeechScheduler?
     private let center: UNUserNotificationCenter
     private let keychain = NtfyKeychain()
     private let logger = Logger(subsystem: "io.blacktop.Voice", category: "notifications")
@@ -37,9 +39,16 @@ public final class VoiceNotificationAppDelegate: NSObject, NSApplicationDelegate
         detailsHandler = handler
     }
 
+    /// Lets other programs take turns with what the app says. Set before launch
+    /// finishes, when the service starts.
+    public func setSpeechScheduler(_ scheduler: SpeechScheduler) {
+        speechScheduler = scheduler
+    }
+
     public func applicationWillFinishLaunching(_ notification: Notification) {
         do {
-            server = try NotificationServer { [weak self] request in
+            server = try NotificationServer(speechScheduler: speechScheduler) {
+                [weak self] request in
                 guard let self else {
                     return NotificationRPCResponse(failures: ["Voice is shutting down"])
                 }
@@ -57,6 +66,8 @@ public final class VoiceNotificationAppDelegate: NSObject, NSApplicationDelegate
 
     private func handle(_ request: NotificationRPCRequest) async -> NotificationRPCResponse {
         switch request {
+        case .speechTurn:
+            return NotificationRPCResponse(failures: ["unexpected speech request"])
         case .configurePush(let configuration):
             do {
                 try keychain.save(configuration)

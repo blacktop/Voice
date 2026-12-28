@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import Synchronization
 import VoiceCore
 import VoiceMLXRuntime
 
@@ -206,6 +207,9 @@ public actor MLXSpeechOutput: SpeechOutputting {
     private var configuration: MLXVoiceConfiguration
     private var speakTask: Task<Void, Error>?
     private var speakToken: UUID?
+    /// The speech whose cancellation may silence the player, readable without
+    /// waiting for this actor.
+    private let audibleToken = Mutex<UUID?>(nil)
 
     /// `playbackRate` stretches time without changing pitch: 1.2 reads a
     /// fifth faster and shortens every rest by the same factor. It is read
@@ -283,18 +287,20 @@ public actor MLXSpeechOutput: SpeechOutputting {
     /// CLI narration: each block is read in the voice cast for its role. By
     /// default paragraph-sized groups are synthesized ahead of playback and
     /// only their quiet edges are normalized; `streaming` plays audio
-    /// during synthesis, as the app does.
+    /// during synthesis, as the app does. `onBlock` reports the index of each
+    /// block as it starts to be heard.
     public func narrate(
         _ blocks: [SpeechNarrationBlock],
         streaming: Bool = false,
         onStart: @escaping @Sendable () -> Void = {},
         onTiming: @escaping @Sendable (SpeechSegmentTiming) -> Void = { _ in },
         onSkipped: @escaping @Sendable (Int, SpeechSegmentSkipReason) -> Void = { _, _ in },
+        onBlock: @escaping @Sendable (Int) -> Void = { _ in },
         onPlaybackStarted: @escaping @Sendable () -> Void = {}
     ) async throws {
         try await speak(
             blocks, streaming: streaming, onStart: onStart, onTiming: onTiming,
-            onSkipped: onSkipped, onPlaybackStarted: onPlaybackStarted)
+            onSkipped: onSkipped, onBlock: onBlock, onPlaybackStarted: onPlaybackStarted)
     }
 
     /// Pauses the player timeline without discarding its scheduled buffers.
@@ -310,6 +316,7 @@ public actor MLXSpeechOutput: SpeechOutputting {
         onStart: @escaping @Sendable () -> Void,
         onTiming: @escaping @Sendable (SpeechSegmentTiming) -> Void,
         onSkipped: @escaping @Sendable (Int, SpeechSegmentSkipReason) -> Void,
+        onBlock: @escaping @Sendable (Int) -> Void = { _ in },
         onPlaybackStarted: @escaping @Sendable () -> Void = {}
     ) async throws {
         let utterances = Self.utterances(
@@ -324,12 +331,13 @@ public actor MLXSpeechOutput: SpeechOutputting {
 
         let token = UUID()
         speakToken = token
+        audibleToken.withLock { $0 = token }
         let runtime = runtime
         let player = player
         let task = Task {
             try await SpeechNarration.run(
                 utterances: utterances, runtime: runtime, player: player, streaming: streaming,
-                onTiming: onTiming, onSkipped: onSkipped,
+                onTiming: onTiming, onSkipped: onSkipped, onBlock: onBlock,
                 onPlaybackStarted: onPlaybackStarted)
         }
         speakTask = task
@@ -339,6 +347,12 @@ public actor MLXSpeechOutput: SpeechOutputting {
                 try await task.value
             } onCancel: {
                 task.cancel()
+                // The model can take a moment to notice, and the listener may
+                // already be dictating, so the player stops without it. Stopping
+                // can wait for the audio system, and the microphone must not.
+                DispatchQueue.global(qos: .userInteractive).async { [self] in
+                    audibleToken.withLock { if $0 == token { player.stop() } }
+                }
             }
         } catch {
             // A different token means a newer speaker already took over the
@@ -384,7 +398,7 @@ public actor MLXSpeechOutput: SpeechOutputting {
         sampling: MLXTTSSampling = defaultSampling, streaming: Bool
     ) -> [SpeechUtterance] {
         var result: [SpeechUtterance] = []
-        for block in blocks {
+        for (blockIndex, block) in blocks.enumerated() {
             let request = voiceRequest(
                 for: voices.configuration(for: block.role), sampling: sampling)
             let segments: [SpeechTextSegmenter.NarrationSegment] =
@@ -398,7 +412,8 @@ public actor MLXSpeechOutput: SpeechOutputting {
                 let rest = last && !streaming ? block.role.pauseAfter : segment.pauseAfter
                 result.append(
                     SpeechUtterance(
-                        text: segment.text, role: block.role, request: request, pauseAfter: rest
+                        block: blockIndex, text: segment.text, role: block.role, request: request,
+                        pauseAfter: rest
                     )
                 )
             }
@@ -406,7 +421,8 @@ public actor MLXSpeechOutput: SpeechOutputting {
         if let final = result.popLast() {
             result.append(
                 SpeechUtterance(
-                    text: final.text, role: final.role, request: final.request, pauseAfter: 0
+                    block: final.block, text: final.text, role: final.role, request: final.request,
+                    pauseAfter: 0
                 )
             )
         }
@@ -522,6 +538,8 @@ final class SpeechChunkPlayer: SpeechChunkPlaying, @unchecked Sendable {
     func awaitPlaybackCompletion() async throws {
         try await bufferQueue.awaitDrain()
     }
+
+    func mark(_ action: @escaping @Sendable () -> Void) { bufferQueue.mark(action) }
 
     func togglePause() -> Bool {
         withLock {

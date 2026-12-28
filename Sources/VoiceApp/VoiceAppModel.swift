@@ -318,6 +318,11 @@ final class VoiceAppModel {
     private lazy var speechRouter = SwitchableSpeechOutput(
         engine: systemSpeechOutput
     )
+    /// Everything Voice says goes through here, so nothing talks over a
+    /// dictation or another message. A refused message is lost, so the limit only
+    /// keeps the waiting programs' connections within the 4,096 files that the
+    /// notification server makes room for.
+    let speechScheduler = SpeechScheduler(limit: 1_024)
     @ObservationIgnored
     private var mlxSpeechOutput: MLXSpeechOutput?
     @ObservationIgnored
@@ -329,13 +334,17 @@ final class VoiceAppModel {
         recognizer: AppleSpeechRecognizer(),
         cleaner: cleaner,
         injector: injector,
-        speechOutput: speechRouter,
-        historyStore: historyStore
-    ) { [weak self] presentation in
-        Task { @MainActor [weak self] in
-            self?.apply(presentation)
+        speechOutput: ScheduledSpeechOutput(engine: speechRouter, scheduler: speechScheduler),
+        historyStore: historyStore,
+        onMicrophoneChange: { [speechScheduler] isOpen in
+            speechScheduler.setMicrophoneOpen(isOpen)
+        },
+        onPresentation: { [weak self] presentation in
+            Task { @MainActor [weak self] in
+                self?.apply(presentation)
+            }
         }
-    }
+    )
     @ObservationIgnored
     private lazy var hotkey = GlobalHotkeyMonitor(
         onPress: { [weak self] eventID, mode in
@@ -1090,9 +1099,16 @@ final class VoiceAppModel {
         guard voice != .selected || !isSpeechModelPreparing else {
             throw VoiceNotificationError("The selected voice is still being prepared.")
         }
+        try await speechScheduler.speak { @MainActor [self] in
+            try await speakNotificationNow(text, voice: voice, onPlaybackStarted: onPlaybackStarted)
+        }
+    }
+
+    private func speakNotificationNow(
+        _ text: String, voice: NotificationReplayVoice,
+        onPlaybackStarted: @escaping @Sendable () -> Void
+    ) async throws {
         let didSpeak = try await SpeechLock.withLock(whenBusy: .skip) {
-            try Task.checkCancellation()
-            await session.stopSpeaking()
             try Task.checkCancellation()
             switch voice {
             case .system:

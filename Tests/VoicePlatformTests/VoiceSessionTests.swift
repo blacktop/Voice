@@ -2,6 +2,7 @@ import ApplicationServices
 import CryptoKit
 import Foundation
 import Security
+import Synchronization
 import VoiceCore
 import XCTest
 
@@ -477,6 +478,132 @@ final class VoiceSessionTests: XCTestCase {
         await turn.value
     }
 
+    func testOtherSpeechIsHeldForExactlyTheRecording() async throws {
+        let log = Mutex<[String]>([])
+        let session = makeSession(
+            recognizer: LoggingRecognizer { entry in log.withLock { $0.append(entry) } },
+            injector: TypingTargetInjector(duration: .zero),
+            onMicrophoneChange: { isOpen in
+                log.withLock { $0.append(isOpen ? "hold speech" : "allow speech") }
+            })
+        await session.beginDictation(mode: .conservative)
+        XCTAssertEqual(log.withLock { $0 }, ["hold speech", "record"])
+        await session.endCapture()
+        XCTAssertEqual(
+            log.withLock { $0 }, ["hold speech", "record", "stop recording", "allow speech"])
+
+        await session.beginDictation(mode: .conservative)
+        await session.cancel()
+        XCTAssertEqual(log.withLock { $0 }.last, "allow speech")
+    }
+
+    func testReleasingTheHotkeyWhileAnAnswerIsStoppingDoesNotStartRecording() async throws {
+        let recordings = Mutex(0)
+        let speechOutput = BlockingSpeechOutput(isSlowToStop: true)
+        let session = makeSession(
+            speechOutput: speechOutput,
+            onMicrophoneChange: { isOpen in if isOpen { recordings.withLock { $0 += 1 } } })
+        let turn = try await speakAnswer(on: session, through: speechOutput)
+
+        await session.handleHotkeyPress(eventID: 1, mode: .conservative, planning: true)
+        await speechOutput.stopping.wait()
+        await session.handleHotkeyRelease(eventID: 2)
+        await speechOutput.stopRelease.open()
+        await turn.value
+        try await Task.sleep(for: .milliseconds(200))
+
+        XCTAssertEqual(recordings.withLock { $0 }, 1, "only the first turn may record")
+        // The hotkey was the planning one, so the listener has moved on from
+        // the answer.
+        let speeches = await speechOutput.speeches
+        XCTAssertEqual(speeches, 1)
+    }
+
+    func testAnAnswerInterruptedByADictationIsSpokenAgain() async throws {
+        let speechOutput = BlockingSpeechOutput()
+        let injector = TypingTargetInjector(duration: .zero)
+        let phases = AsyncStream<VoiceSessionPhase>.makeStream()
+        let session = makeSession(
+            injector: injector, speechOutput: speechOutput,
+            onPresentation: { phases.continuation.yield($0.phase) })
+        let turn = try await speakAnswer(on: session, through: speechOutput)
+
+        await session.handleHotkeyPress(eventID: 1, mode: .conservative, planning: false)
+        await turn.value
+        // The recording before the answer was the question.
+        _ = await phases.stream.drop { $0 != .speaking }.first { $0 == .listening }
+        await session.handleHotkeyRelease(eventID: 2)
+        await speechOutput.waitUntilSpeaking()
+        let inserted = await injector.inserted
+        XCTAssertEqual(inserted, "Unused.", "the dictation must finish first")
+
+        // Stopping it is final.
+        let stopped = await session.stopSpeaking()
+        XCTAssertTrue(stopped)
+        try await Task.sleep(for: .milliseconds(200))
+        let speeches = await speechOutput.speeches
+        XCTAssertEqual(speeches, 2)
+    }
+
+    func testAnOldTeardownDoesNotLetSpeechIntoANewerRecording() async throws {
+        let recognizer = BlockingFirstCancelRecognizer(text: "a new dictation")
+        let transport = TestAgentTransport(response: "Unused")
+        let changes = Mutex<[Bool]>([])
+        let session = makeSession(
+            recognizer: recognizer, injector: TypingTargetInjector(duration: .zero),
+            onMicrophoneChange: { isOpen in changes.withLock { $0.append(isOpen) } })
+        try await session.connectPlanning(transport: transport, configuration: configuration)
+        await session.beginPlanningTurn()
+        await transport.simulateUnexpectedDisconnect(reason: "agent exited")
+        await recognizer.waitUntilFirstCancellationStarts()
+        await session.disconnectPlanning()
+        await session.beginDictation(mode: .conservative)
+
+        await recognizer.finishFirstCancellation()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(changes.withLock { $0.last }, true, "speech must stay held")
+        await session.endCapture()
+        XCTAssertEqual(changes.withLock { $0.last }, false)
+    }
+
+    func testAFailureFromACancelledDictationLeavesTheNextOneAlone() async throws {
+        let recognizer = StallingRecognizer()
+        let changes = Mutex<[Bool]>([])
+        let session = makeSession(
+            recognizer: recognizer, injector: TypingTargetInjector(duration: .zero),
+            onMicrophoneChange: { isOpen in changes.withLock { $0.append(isOpen) } })
+        let cancelled = Task { await session.beginDictation(mode: .conservative) }
+        await recognizer.stalled.wait()
+        await session.cancel()
+        await session.beginDictation(mode: .conservative)
+        await recognizer.failure.open()
+        await cancelled.value
+
+        XCTAssertEqual(changes.withLock { $0 }, [true, false, true])
+        await session.endCapture()
+    }
+
+    private func speakAnswer(
+        on session: VoiceSession, through speechOutput: BlockingSpeechOutput
+    ) async throws -> Task<Void, Never> {
+        try await session.connectPlanning(
+            transport: TestAgentTransport(response: "A long answer."),
+            configuration: configuration)
+        await session.beginPlanningTurn()
+        let turn = Task { await session.endCapture() }
+        await speechOutput.waitUntilSpeaking()
+        return turn
+    }
+
+    func testAFailedStartLetsOtherSpeechContinue() async throws {
+        let changes = Mutex<[Bool]>([])
+        let session = makeSession(onMicrophoneChange: { isOpen in
+            changes.withLock { $0.append(isOpen) }
+        })
+        await session.beginDictation(mode: .conservative)
+        XCTAssertEqual(changes.withLock { $0 }, [true, false])
+    }
+
     func testWordsHeardBeforeTheMicrophoneIsLostAreInsertedOnRelease() async throws {
         let toldToRelease = expectation(description: "overlay stops saying Listening")
         let injector = TypingTargetInjector(duration: .zero)
@@ -551,6 +678,7 @@ final class VoiceSessionTests: XCTestCase {
         injector: any TargetInjecting = FailingTargetInjector(),
         speechOutput: any SpeechOutputting = TestSpeechOutput(),
         historyStore: EncryptedHistoryStore? = nil,
+        onMicrophoneChange: @escaping @Sendable (Bool) -> Void = { _ in },
         onPresentation: @escaping VoiceSession.PresentationHandler = { _ in }
     ) -> VoiceSession {
         VoiceSession(
@@ -559,6 +687,7 @@ final class VoiceSessionTests: XCTestCase {
             injector: injector,
             speechOutput: speechOutput,
             historyStore: historyStore,
+            onMicrophoneChange: onMicrophoneChange,
             onPresentation: onPresentation
         )
     }
@@ -609,6 +738,46 @@ private final class TypingTargetInjector: TargetInjecting {
         try await Task.sleep(for: duration)
         inserted = text
     }
+}
+
+/// The first preparation waits, then fails; later ones succeed.
+private actor StallingRecognizer: SpeechRecognizing {
+    nonisolated let stalled = AsyncGate()
+    nonisolated let failure = AsyncGate()
+    private var hasStalled = false
+
+    func prepare(contextualStrings _: [String]) async throws {
+        guard !hasStalled else { return }
+        hasStalled = true
+        await stalled.open()
+        await failure.wait()
+        throw VoiceCoreError.unavailable("The first model failed to load.")
+    }
+
+    func start() async throws -> AsyncThrowingStream<TranscriptEvent, Error> {
+        AsyncThrowingStream { $0.finish() }
+    }
+
+    func stop() {}
+    func cancel() {}
+}
+
+private struct LoggingRecognizer: SpeechRecognizing {
+    let log: @Sendable (String) -> Void
+
+    func prepare(contextualStrings _: [String]) async throws {}
+
+    func start() async throws -> AsyncThrowingStream<TranscriptEvent, Error> {
+        log("record")
+        return AsyncThrowingStream { continuation in
+            continuation.yield(
+                TranscriptEvent(text: "hello", startTime: 0, duration: 1, isFinal: true))
+            continuation.finish()
+        }
+    }
+
+    func stop() async throws { log("stop recording") }
+    func cancel() async {}
 }
 
 private struct InterruptedRecognizer: SpeechRecognizing {
@@ -841,29 +1010,39 @@ private actor TestSpeechOutput: SpeechOutputting {
 }
 
 private actor BlockingSpeechOutput: SpeechOutputting {
+    nonisolated let stopping = AsyncGate()
+    nonisolated let stopRelease = AsyncGate()
+    private let isSlowToStop: Bool
     private let starts: AsyncStream<Void>
     private let startContinuation: AsyncStream<Void>.Continuation
-    private var playbackContinuation: CheckedContinuation<Void, Never>?
+    private var playbackContinuation: CheckedContinuation<Void, any Error>?
     private(set) var interruptionCount = 0
+    private(set) var speeches = 0
 
-    init() {
+    init(isSlowToStop: Bool = false) {
+        self.isSlowToStop = isSlowToStop
         let pair = AsyncStream<Void>.makeStream()
         starts = pair.stream
         startContinuation = pair.continuation
     }
 
     func speak(_: String, voiceIdentifier _: String?) async throws {
+        speeches += 1
         startContinuation.yield(())
-        await withCheckedContinuation { continuation in
+        try await withCheckedThrowingContinuation { continuation in
             playbackContinuation = continuation
         }
     }
 
-    func stopImmediately() {
+    func stopImmediately() async {
         guard let playbackContinuation else { return }
         self.playbackContinuation = nil
         interruptionCount += 1
-        playbackContinuation.resume()
+        if isSlowToStop {
+            await stopping.open()
+            await stopRelease.wait()
+        }
+        playbackContinuation.resume(throwing: CancellationError())
     }
 
     func waitUntilSpeaking() async {

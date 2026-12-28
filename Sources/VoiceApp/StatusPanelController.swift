@@ -31,8 +31,7 @@ final class StatusPanelController {
         position(panel)
         panel.orderFrontRegardless()
         if presentation.phase == .failed {
-            // Leave time to read the instructions and reach the button.
-            scheduleHide(panel, after: .seconds(presentation.needsAccessibilitySettings ? 12 : 5))
+            scheduleHide(panel, after: presentation.failureReadingTime)
         }
     }
 

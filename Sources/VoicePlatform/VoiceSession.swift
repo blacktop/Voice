@@ -16,6 +16,13 @@ public actor VoiceSession {
     public typealias PlanningConfigurationHandler =
         @Sendable ([AgentSessionConfigurationOption]) -> Void
 
+    private struct PlanningAnswer {
+        let id = UUID()
+        let prompt: String
+        let text: String
+        let cleanupSource: CleanedPrompt.Source
+    }
+
     private enum Destination {
         case focusedTarget(InputTarget)
         case planning
@@ -27,6 +34,7 @@ public actor VoiceSession {
     private let speechOutput: any SpeechOutputting
     private let historyStore: EncryptedHistoryStore?
     private let detector = ProtectedSpanDetector()
+    private let onMicrophoneChange: @Sendable (Bool) -> Void
     private let onPresentation: PresentationHandler
 
     private var assembler = TranscriptAssembler()
@@ -55,6 +63,17 @@ public actor VoiceSession {
     private var recognizerReplacementID: UUID?
     private var recognizerReplacementCommitted = false
     private var hotkeyHeld = false
+    /// The recording that has the microphone, from the start of a turn until its
+    /// recording has ended, so nothing Voice plays can reach the microphone.
+    private var microphoneOwner: UUID? {
+        didSet {
+            let isOpen = microphoneOwner != nil
+            if isOpen != (oldValue != nil) { onMicrophoneChange(isOpen) }
+        }
+    }
+    /// An answer not yet heard in full. A dictation that interrupts it leaves it
+    /// here, to be spoken again afterwards.
+    private var unheardAnswer: PlanningAnswer?
     private var externalCaptureReservationID: UUID?
     private var recognizerUnload: (id: UUID, task: Task<Void, Never>)?
 
@@ -64,6 +83,7 @@ public actor VoiceSession {
         injector: any TargetInjecting,
         speechOutput: any SpeechOutputting,
         historyStore: EncryptedHistoryStore? = nil,
+        onMicrophoneChange: @escaping @Sendable (_ isOpen: Bool) -> Void = { _ in },
         onPresentation: @escaping PresentationHandler
     ) {
         self.recognizer = recognizer
@@ -71,6 +91,7 @@ public actor VoiceSession {
         self.injector = injector
         self.speechOutput = speechOutput
         self.historyStore = historyStore
+        self.onMicrophoneChange = onMicrophoneChange
         self.onPresentation = onPresentation
     }
 
@@ -135,7 +156,9 @@ public actor VoiceSession {
         // wait for preparation (a queued release would keep the mic running),
         // and release-during-preparing relies on interleaving at suspension
         // points.
-        Task { await self.processHotkeyPress(mode: mode, planning: planning) }
+        Task {
+            await self.processHotkeyPress(eventID: eventID, mode: mode, planning: planning)
+        }
     }
 
     public func handleHotkeyRelease(eventID: UInt64) async {
@@ -150,13 +173,18 @@ public actor VoiceSession {
         Task { await self.endCapture() }
     }
 
-    private func processHotkeyPress(mode: CleanupMode, planning: Bool) async {
+    private func processHotkeyPress(eventID: UInt64, mode: CleanupMode, planning: Bool) async {
         if phase == .speaking {
             activeCaptureID = nil
+            // Talking back to the agent means its answer has been heard enough.
+            if planning { unheardAnswer = nil }
             await speechOutput.stopImmediately()
             if phase == .speaking {
                 reset(message: "Speech interrupted", connected: transport != nil)
             }
+            // Stopping takes a moment. If the key is no longer held, recording
+            // now would go on with nothing to end it.
+            guard hotkeyHeld, lastHotkeyEventID == eventID else { return }
         }
         if planning {
             await beginPlanningTurn(mode: mode)
@@ -217,12 +245,19 @@ public actor VoiceSession {
         }
         let reservationID = UUID()
         externalCaptureReservationID = reservationID
+        microphoneOwner = reservationID
         return reservationID
     }
 
     public func releaseExternalCapture(reservationID: UUID) {
         guard externalCaptureReservationID == reservationID else { return }
         externalCaptureReservationID = nil
+        closeMicrophone(of: reservationID)
+        repeatUnheardAnswer()
+    }
+
+    private func closeMicrophone(of recordingID: UUID?) {
+        if microphoneOwner == recordingID { microphoneOwner = nil }
     }
 
     /// Installs a recognizer that may already have completed an expensive model
@@ -376,6 +411,7 @@ public actor VoiceSession {
         transport = nil
         transportGeneration = nil
         agentSession = nil
+        unheardAnswer = nil
         updatePlanningConfiguration([])
         let message = "Planning agent disconnected: \(reason)"
         if isPlanningDestination {
@@ -402,6 +438,7 @@ public actor VoiceSession {
         planningConnectionID = nil
         planningTeardownGeneration = nil
         agentSession = nil
+        unheardAnswer = nil
         updatePlanningConfiguration([])
 
         if isPlanningDestination {
@@ -425,6 +462,7 @@ public actor VoiceSession {
 
     @discardableResult
     private func tearDownPlanningTurn(guarding generation: UUID? = nil) async -> Bool {
+        let captureID = activeCaptureID
         activeCaptureID = nil
         releaseRequested = false
         recognitionTask?.cancel()
@@ -432,6 +470,7 @@ public actor VoiceSession {
         assembler.reset()
         destination = nil
         await recognizer.cancel()
+        closeMicrophone(of: captureID)
         if let generation, planningTeardownGeneration != generation {
             return false
         }
@@ -460,6 +499,7 @@ public actor VoiceSession {
     public func beginDictation(mode: CleanupMode) async {
         guard phase == .idle, externalCaptureReservationID == nil else { return }
         let captureID = UUID()
+        microphoneOwner = captureID
         activeCaptureID = captureID
         phase = .preparing
         publish(.init(phase: .preparing, message: "Capturing the focused text target…"))
@@ -475,6 +515,7 @@ public actor VoiceSession {
         } catch is CancellationError {
             resetIfStillActive(captureID)
         } catch {
+            guard activeCaptureID == captureID else { return }
             fail(error)
         }
     }
@@ -483,8 +524,10 @@ public actor VoiceSession {
         guard phase == .idle, transport != nil, agentSession != nil,
             externalCaptureReservationID == nil
         else { return }
-        destination = .planning
         let captureID = UUID()
+        microphoneOwner = captureID
+        unheardAnswer = nil
+        destination = .planning
         activeCaptureID = captureID
         do {
             try await beginCapture(
@@ -495,6 +538,7 @@ public actor VoiceSession {
         } catch is CancellationError {
             resetIfStillActive(captureID)
         } catch {
+            guard activeCaptureID == captureID else { return }
             fail(error, connected: true)
         }
     }
@@ -541,6 +585,7 @@ public actor VoiceSession {
                 try await recognizer.stop()
             }
             try ensureActive(captureID)
+            closeMicrophone(of: captureID)
             await recognitionTask?.value
             try ensureActive(captureID)
             recognitionTask = nil
@@ -616,7 +661,9 @@ public actor VoiceSession {
             recognizerReplacementID = nil
         }
         hotkeyHeld = false
+        let captureID = activeCaptureID
         activeCaptureID = nil
+        unheardAnswer = nil
         planningConnectionID = nil
         let pendingTransport = connectingTransport
         connectingTransport = nil
@@ -628,6 +675,7 @@ public actor VoiceSession {
         insertionTask?.cancel()
         _ = await insertionTask?.result
         await recognizer.cancel()
+        closeMicrophone(of: captureID)
         await pendingTransport?.disconnect()
         await transport?.interrupt()
         await speechOutput.stopImmediately()
@@ -656,6 +704,7 @@ public actor VoiceSession {
     public func stopSpeaking() async -> Bool {
         guard phase == .speaking else { return false }
         activeCaptureID = nil
+        unheardAnswer = nil
         await speechOutput.stopImmediately()
         guard phase == .speaking else { return true }
         reset(message: "Speech stopped", connected: transport != nil)
@@ -831,18 +880,9 @@ public actor VoiceSession {
         if !response.isEmpty {
             historyError = await persist(kind: .planningResponse, text: response) ?? historyError
             try ensureActive(captureID)
-            phase = .speaking
-            publish(
-                .init(
-                    phase: .speaking,
-                    transcript: text,
-                    message: response,
-                    isConnectedPlanning: true,
-                    cleanupSource: cleaned.source
-                )
-            )
-            try await speechOutput.speak(response, voiceIdentifier: selectedVoiceIdentifier)
-            try ensureActive(captureID)
+            try await speak(
+                PlanningAnswer(prompt: text, text: response, cleanupSource: cleaned.source),
+                captureID: captureID)
         }
         reset(
             message: historyError.map { "Planning ready; history was not saved: \($0)" }
@@ -851,12 +891,71 @@ public actor VoiceSession {
         )
     }
 
+    private func speak(_ answer: PlanningAnswer, captureID: UUID) async throws {
+        unheardAnswer = answer
+        phase = .speaking
+        publish(
+            .init(
+                phase: .speaking,
+                transcript: answer.prompt,
+                message: answer.text,
+                isConnectedPlanning: true,
+                cleanupSource: answer.cleanupSource
+            )
+        )
+        do {
+            try await speechOutput.speak(answer.text, voiceIdentifier: selectedVoiceIdentifier)
+            if unheardAnswer?.id == answer.id { unheardAnswer = nil }
+        } catch {
+            // Only an interruption, which has already ended this turn, is worth
+            // another attempt.
+            if activeCaptureID == captureID { unheardAnswer = nil }
+            throw error
+        }
+        try ensureActive(captureID)
+    }
+
+    /// Speaks an interrupted answer again, once the dictation that interrupted
+    /// it is over. If another one has begun, its own end leads back here.
+    private func repeatUnheardAnswer(after delay: Duration = .zero) {
+        guard unheardAnswer != nil else { return }
+        Task {
+            try? await Task.sleep(for: delay)
+            // A turn can fail while its hotkey is still down.
+            while hotkeyHeld, phase == .idle, unheardAnswer != nil {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            await speakUnheardAnswer()
+        }
+    }
+
+    private func speakUnheardAnswer() async {
+        guard let answer = unheardAnswer, phase == .idle, activeCaptureID == nil, !hotkeyHeld,
+            transport != nil, externalCaptureReservationID == nil
+        else { return }
+        let captureID = UUID()
+        activeCaptureID = captureID
+        destination = .planning
+        do {
+            try await speak(answer, captureID: captureID)
+            reset(message: "Connected planning ready", connected: true)
+        } catch {
+            guard activeCaptureID == captureID else { return }
+            if error is CancellationError {
+                reset(message: "Cancelled")
+            } else {
+                fail(error, connected: true)
+            }
+        }
+    }
+
     private var isPlanningDestination: Bool {
         guard case .planning = destination else { return false }
         return true
     }
 
     private func reset(message: String, connected: Bool? = nil) {
+        microphoneOwner = nil
         assembler.reset()
         destination = nil
         recognitionError = nil
@@ -870,27 +969,30 @@ public actor VoiceSession {
                 isConnectedPlanning: connected ?? (transport != nil)
             )
         )
+        repeatUnheardAnswer()
     }
 
     private func fail(_ error: Error, connected: Bool = false) {
+        microphoneOwner = nil
         Self.logger.error("turn failed: \(error.localizedDescription, privacy: .public)")
         phase = .failed
-        publish(
-            .init(
-                phase: .failed,
-                transcript: assembler.transcript.text,
-                message: error.localizedDescription,
-                isConnectedPlanning: connected,
-                needsAccessibilitySettings: (error as? TargetInjectionError)?
-                    .needsAccessibilitySettings ?? false
-            )
+        let failure = VoicePresentation(
+            phase: .failed,
+            transcript: assembler.transcript.text,
+            message: error.localizedDescription,
+            isConnectedPlanning: connected,
+            needsAccessibilitySettings: (error as? TargetInjectionError)?
+                .needsAccessibilitySettings ?? false
         )
+        publish(failure)
         assembler.reset()
         destination = nil
         recognitionTask = nil
         activeCaptureID = nil
         releaseRequested = false
         phase = .idle
+        // The answer's text takes the place of the failure on screen.
+        repeatUnheardAnswer(after: failure.failureReadingTime)
     }
 
     private func publish(_ presentation: VoicePresentation) {

@@ -29,6 +29,28 @@ Only one `voice-say` speaks at a time. If another invocation is already speaking
 the new one skips its work and exits 0. Pass `--wait` when the announcement
 should wait its turn.
 
+`--engine system` speaks with a voice built into macOS and loads no model. It
+uses the voice from System Settings, or the one named with `--voice`; list them
+with `say -v '?'`. `--play clip.wav` plays a finished recording instead of
+speaking text, so other tools can take turns through `voice-say` too. `--play -`
+reads the recording from standard input.
+
+## Taking turns with Voice
+
+While Voice is running, `voice-say` asks it for a turn. Voice plays one message
+at a time, in the order they were asked for, whether they come from `voice-say`,
+the **Speak** button of a notification, or Voice's own spoken answers.
+
+Nothing plays while you dictate. Holding the dictation key stops the current
+message at once. When you release it, that message starts again from the
+beginning, before any others that are waiting. After more than two minutes of a
+document, it continues from the paragraph it was reading instead. Narration you
+paused with Space stays paused, and Space does not resume it until the dictation
+is over. A new message waits for the dictation to end even without `--wait`.
+
+`voice-say` does not start Voice for this. Without the app it speaks right away,
+and separate invocations still take turns with each other.
+
 Use `just install-cli` instead of copying the executable by itself. MLX needs
 the Metal resource bundles beside the real binary; the installer keeps them
 together and puts an exec wrapper on PATH. The app also includes a copy at

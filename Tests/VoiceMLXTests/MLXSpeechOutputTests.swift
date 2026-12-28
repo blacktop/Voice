@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import VoiceMLXRuntime
 import XCTest
 
@@ -334,6 +335,44 @@ final class MLXSpeechOutputTests: XCTestCase {
         XCTAssertEqual(queue.pendingBufferCount, 0)
     }
 
+    func testPlaybackBufferQueueReportsWhenLaterAudioStartsToBeHeard() async throws {
+        let queue = PlaybackBufferQueue(capacity: 2)
+        let heard = Mutex<[String]>([])
+        func mark(_ name: String) { queue.mark { heard.withLock { $0.append(name) } } }
+        mark("first")
+        let first = try await queue.reserve()
+        let second = try await queue.reserve()
+        mark("third")
+        XCTAssertEqual(heard.withLock { $0 }, ["first"])
+        // The third buffer takes the place of the first, which has played.
+        let third = Task { try await queue.reserve() }
+        for _ in 0..<100 where queue.waitingProducerCount == 0 { await Task.yield() }
+        queue.complete(first)
+        _ = try await third.value
+        XCTAssertEqual(heard.withLock { $0 }, ["first"])
+        queue.complete(second)
+        XCTAssertEqual(heard.withLock { $0 }, ["first", "third"])
+
+        mark("never heard")
+        queue.cancel()
+        mark("after stopping")
+        XCTAssertEqual(heard.withLock { $0 }, ["first", "third", "after stopping"])
+    }
+
+    func testACancelledProducerReportsNothingAsHeard() async throws {
+        let queue = PlaybackBufferQueue(capacity: 1)
+        let isHeard = Mutex(false)
+        let producer = Task {
+            while !Task.isCancelled { await Task.yield() }
+            // Cancelling emptied the queue, so this would be reached at once.
+            queue.mark { isHeard.withLock { $0 = true } }
+        }
+        producer.cancel()
+        queue.cancel()
+        await producer.value
+        XCTAssertFalse(isHeard.withLock { $0 })
+    }
+
     func testPlaybackBufferQueueIgnoresStoppedGenerationCompletions() async throws {
         let queue = PlaybackBufferQueue(capacity: 1)
         let stale = try await queue.reserve()
@@ -354,7 +393,7 @@ final class MLXSpeechOutputTests: XCTestCase {
 /// Staying deaf to cancellation is what gives the stop test its teeth: this fake
 /// only ever returns normally, so a `CancellationError` reaching the test can
 /// only have come from `MLXSpeechOutput`'s own cancellation checks.
-private actor SuspendingMLXTTSRuntime: MLXTTSRuntimeServing {
+actor SuspendingMLXTTSRuntime: MLXTTSRuntimeServing {
     private let synthesisStarts: AsyncStream<Void>
     private let synthesisStartContinuation: AsyncStream<Void>.Continuation
     private let cancellations: AsyncStream<Void>

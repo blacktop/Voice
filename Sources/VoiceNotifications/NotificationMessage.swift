@@ -205,6 +205,9 @@ public enum NotificationRPCRequest: Codable, Sendable {
     // An older app must reject a Rex post rather than silently discarding its target.
     case postWithRex(NotificationMessage)
     case configurePush(NtfyConfiguration)
+    /// Answered with `SpeechTurnEvent`s for as long as the caller stays
+    /// connected, not with a `NotificationRPCResponse`.
+    case speechTurn(wait: Bool)
 }
 
 public struct NotificationRPCResponse: Codable, Sendable, Equatable {

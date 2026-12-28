@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import Synchronization
 import VoiceMLX
 import VoiceNotifications
 
@@ -89,27 +90,39 @@ struct VoiceSayNotificationOptions: ParsableArguments {
 }
 
 enum VoiceSayNotificationFlow {
+    /// `turn` may run its body again when a dictation interrupts the speech.
     static func run(
         message: NotificationMessage?, at lockURL: URL = SpeechLock.defaultURL,
-        whenBusy: SpeechLock.Contention, onContended: () -> Void = {},
+        whenBusy: SpeechLock.Contention, onContended: @escaping @Sendable () -> Void = {},
+        turn: (_ body: @escaping @Sendable () async throws -> Void) async throws -> Void = {
+            try await $0()
+        },
         report: (String) -> Void,
         post: @escaping @Sendable (NotificationMessage) async throws -> NotificationRPCResponse,
-        speak: () async throws -> Void
+        speak: @escaping @Sendable () async throws -> Void
     ) async throws {
-        var delivery: Task<NotificationRPCResponse, any Error>?
+        let delivery = Mutex<Task<NotificationRPCResponse, any Error>?>(nil)
         var speechFailure: (any Error)?
         do {
-            try await SpeechLock.withLock(at: lockURL, whenBusy: whenBusy, onContended: onContended)
-            {
-                if let message { delivery = Task { try await post(message) } }
-                try await speak()
+            try await turn {
+                try await SpeechLock.withLock(
+                    at: lockURL, whenBusy: whenBusy, onContended: onContended
+                ) {
+                    try Task.checkCancellation()
+                    delivery.withLock { delivery in
+                        // Speech that starts over is not announced again.
+                        guard let message, delivery == nil else { return }
+                        delivery = Task { try await post(message) }
+                    }
+                    try await speak()
+                }
             }
         } catch { speechFailure = error }
 
         // The result is still observed, but network delivery cannot delay speech
         // or retain the speech lock after playback finishes.
         var deliveryFailure: VoiceNotificationError?
-        if let delivery {
+        if let delivery = delivery.withLock({ $0 }) {
             do { try await delivery.value.check() } catch {
                 let failure = VoiceNotificationError(
                     "notification failed: \(error.localizedDescription)")

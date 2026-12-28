@@ -17,7 +17,13 @@ struct VoiceSay: AsyncParsableCommand {
             configured to use, reusing the checkpoint the app already \
             downloaded. If the app selects Breeze, the CLI uses Qwen3 instead; \
             Breeze requires --engine breeze with --describe or --clone. \
-            Each option overrides only what it names.
+            Each option overrides only what it names. --engine system uses a \
+            voice built into macOS instead.
+
+            While Voice is running, speech takes turns with everything else \
+            Voice says, and never plays during a dictation: a dictation stops it, \
+            and it starts again from the beginning afterwards, or from the \
+            current paragraph after more than two minutes.
 
             Text comes from the operands, --file (UTF-8 text or Markdown), or \
             standard input. Operands are spoken as plain text and streamed. \
@@ -54,6 +60,17 @@ struct VoiceSay: AsyncParsableCommand {
         completion: .file())
     var file: String?
 
+    @Option(
+        name: .long,
+        help: ArgumentHelp(
+            """
+            Play an audio file (- for stdin) instead of speaking text, taking \
+            turns with other speech.
+            """,
+            valueName: "path"),
+        completion: .file())
+    var play: String?
+
     @Flag(
         name: .long,
         help: "Start playing before each segment is fully synthesized, without adjusting pauses.")
@@ -72,7 +89,10 @@ struct VoiceSay: AsyncParsableCommand {
 
     @Option(
         name: .long,
-        help: "Preset speaker: Ryan or Aiden.",
+        help: """
+            Preset speaker: Ryan or Aiden. With --engine system, the name of a \
+            macOS voice from say -v '?'.
+            """,
         completion: .list(MLXSpeechVoice.allCases.map(\.rawValue))
     )
     var voice: String?
@@ -88,7 +108,8 @@ struct VoiceSay: AsyncParsableCommand {
         name: .long,
         help: """
             Speech engine. Breeze TTS 2 is experimental, has no preset speakers \
-            (use --describe or --clone), and ignores --tier.
+            (use --describe or --clone), and ignores --tier. system uses a voice \
+            built into macOS and loads no model.
             """
     )
     var engine: Engine?
@@ -173,6 +194,8 @@ struct VoiceSay: AsyncParsableCommand {
         try validateSampling()
         try validateVoiceNames()
         try validateBreeze()
+        try validateModelOptions()
+        try validatePlay()
         try validateClone()
     }
 
@@ -196,7 +219,7 @@ struct VoiceSay: AsyncParsableCommand {
     }
 
     private func validateVoiceNames() throws {
-        if let voice, Self.parseVoice(voice) == nil {
+        if engine != .system, let voice, Self.parseVoice(voice) == nil {
             let names = MLXSpeechVoice.allCases.map(\.rawValue).joined(separator: ", ")
             throw ValidationError("Unknown voice '\(voice)'. Available: \(names).")
         }
@@ -217,6 +240,28 @@ struct VoiceSay: AsyncParsableCommand {
             throw ValidationError(
                 "--tier selects a Qwen3-TTS size and does not apply to --engine breeze."
             )
+        }
+    }
+
+    private func validateModelOptions() throws {
+        guard engine == .system || play != nil else { return }
+        let options: [(name: String, isUsed: Bool)] = [
+            ("--tier", tier != nil), ("--style", style != nil), ("--describe", describe != nil),
+            ("--clone", clone != nil), ("--clone-transcript", cloneTranscript != nil),
+            ("--seed", seed != nil), ("--stream", stream), ("--timings", timings),
+            ("--announce-pause", announcePause),
+        ]
+        if let unusable = options.first(where: \.isUsed) {
+            let user = play == nil ? "--engine system" : "--play"
+            throw ValidationError("\(unusable.name) does not apply to \(user).")
+        }
+    }
+
+    private func validatePlay() throws {
+        guard play != nil else { return }
+        if !words.isEmpty || file != nil || engine != nil || voice != nil || notification.notify {
+            throw ValidationError(
+                "--play plays a finished recording, so it takes no text, voice, or notification.")
         }
     }
 
@@ -247,10 +292,50 @@ struct VoiceSay: AsyncParsableCommand {
             return
         }
 
+        let source = try speechSource()
+        let (blocks, streaming) = play == nil ? try resolveInput() : ([], false)
+        let narration = NarrationOptions(
+            streaming: streaming,
+            timings: timings,
+            controls: file != nil && !noControls,
+            announcePause: announcePause,
+            sampling: MLXTTSSampling(
+                temperature: temperature, topK: MLXSpeechOutput.defaultSampling.topK,
+                topP: MLXSpeechOutput.defaultSampling.topP, seed: seed),
+            speed: speed,
+            volume: volume
+        )
+        let context = try await notification.context(
+            environment: ProcessInfo.processInfo.environment)?.confirmingInheritedRex()
+        try await Self.speak(
+            blocks, source: source, narration: narration, quiet: quiet, wait: wait,
+            notification: try context.map {
+                try notification.message(context: $0, previewParts: blocks.lazy.map(\.text))
+            },
+            rexFailure: context?.rexFailure
+        )
+    }
+
+    private func speechSource() throws -> SpeechSource {
+        if let play {
+            do {
+                guard play != "-" else {
+                    return .recording(try .init(reading: .standardInput))
+                }
+                let file = URL(fileURLWithPath: (play as NSString).expandingTildeInPath)
+                return .recording(try .init(copying: file))
+            } catch {
+                throw ValidationError("Cannot play \(play): \(error.localizedDescription)")
+            }
+        }
+        return engine == .system ? .system(voice: voice) : .model(try modelOptions())
+    }
+
+    private func modelOptions() throws -> VoiceSayOptions {
         let options = try VoiceSayOptions(
             overrides: VoiceSayOverrides(
                 voice: voice.flatMap(Self.parseVoice),
-                family: engine?.family,
+                family: engine.flatMap(\.family),
                 tier: tier.flatMap { MLXSpeechModelTier(rawValue: $0.lowercased()) },
                 style: style,
                 description: describe,
@@ -278,28 +363,14 @@ struct VoiceSay: AsyncParsableCommand {
                 )
             }
         }
+        return options
+    }
 
-        let (blocks, streaming) = try resolveInput()
-        let narration = NarrationOptions(
-            streaming: streaming,
-            timings: timings,
-            controls: file != nil && !noControls,
-            announcePause: announcePause,
-            sampling: MLXTTSSampling(
-                temperature: temperature, topK: MLXSpeechOutput.defaultSampling.topK,
-                topP: MLXSpeechOutput.defaultSampling.topP, seed: seed),
-            speed: speed,
-            volume: volume
-        )
-        let context = try await notification.context(
-            environment: ProcessInfo.processInfo.environment)?.confirmingInheritedRex()
-        try await Self.speak(
-            blocks, options: options, narration: narration, quiet: quiet, wait: wait,
-            notification: try context.map {
-                try notification.message(context: $0, previewParts: blocks.lazy.map(\.text))
-            },
-            rexFailure: context?.rexFailure
-        )
+    private enum SpeechSource {
+        case model(VoiceSayOptions)
+        /// The macOS voice with this name, or the user's own choice.
+        case system(voice: String?)
+        case recording(NotificationSystemSpeech.Recording)
     }
 
     /// Delivery flags that only matter once text and voice are resolved.
@@ -315,7 +386,7 @@ struct VoiceSay: AsyncParsableCommand {
 
     private static func speak(
         _ blocks: [SpeechNarrationBlock],
-        options: VoiceSayOptions,
+        source: SpeechSource,
         narration: NarrationOptions,
         quiet: Bool,
         wait: Bool,
@@ -337,117 +408,188 @@ struct VoiceSay: AsyncParsableCommand {
             wait
             ? "waiting for another voice-say to finish…"
             : "another voice-say is speaking; skipped. Use --wait to queue."
+        let progress = NarrationProgress()
+        let (narrate, unload) = narrator(
+            source, narration: narration, progress: progress, quiet: quiet)
+        let result: Result<Void, any Error>
+        do {
+            // Skipping is the requested behaviour, not a failure, so the result
+            // is discarded and the exit status stays 0.
+            try await VoiceSayNotificationFlow.run(
+                message: notification,
+                whenBusy: wait ? .wait : .skip,
+                onContended: { if !quiet { note(busyMessage) } },
+                turn: { body in
+                    let outcome = try await SpeechTurn.take(
+                        wait: wait,
+                        onWaiting: {
+                            if !quiet { note("waiting for Voice to finish speaking or dictating…") }
+                        },
+                        onStart: { progress.microphoneClosed() },
+                        onStop: { progress.microphoneOpened() },
+                        body: body)
+                    switch outcome {
+                    case .spoke: break
+                    case .busy: if !quiet { note(busyMessage) }
+                    case .unavailable: try await body()
+                    }
+                },
+                report: { note($0) },
+                post: { message in
+                    var response = try await NotificationClient.send(.post(message))
+                    if let rexFailure { response.failures.append(rexFailure) }
+                    return response
+                },
+                speak: {
+                    let start = progress.begin()
+                    defer { progress.end() }
+                    if start.isRepeat, !quiet {
+                        let place = start.block == 0 ? "the beginning" : "the current paragraph"
+                        note("speaking again from \(place)")
+                    }
+                    try await narrate(Array(blocks[start.block...]), start)
+                }
+            )
+            result = .success(())
+        } catch {
+            result = .failure(error)
+        }
+        await unload()
+        try result.get()
+    }
 
-        // Skipping is the requested behaviour, not a failure, so the result is
-        // discarded and the exit status stays 0.
-        try await VoiceSayNotificationFlow.run(
-            message: notification,
-            whenBusy: wait ? .wait : .skip,
-            onContended: {
-                guard !quiet else { return }
-                note(busyMessage)
-            },
-            report: { note($0) },
-            post: { message in
-                var response = try await NotificationClient.send(.post(message))
-                if let rexFailure { response.failures.append(rexFailure) }
-                return response
-            },
-            speak: {
-                try await synthesize(blocks, options: options, narration: narration, quiet: quiet)
+    /// Reads blocks aloud, the first of which is at `start` in the text.
+    private typealias Narrate =
+        @Sendable (_ blocks: [SpeechNarrationBlock], _ start: NarrationProgress.Start)
+        async throws -> Void
+
+    private static func narrator(
+        _ source: SpeechSource, narration: NarrationOptions, progress: NarrationProgress,
+        quiet: Bool
+    ) -> (narrate: Narrate, unload: () async -> Void) {
+        switch source {
+        case .recording(let recording):
+            let narrate: Narrate = { _, _ in
+                try await NotificationSystemSpeech.play(
+                    recording, volume: narration.volume, speed: Double(narration.speed))
             }
-        )
+            return (narrate, {})
+        case .system(let voice):
+            let narrate: Narrate = { blocks, start in
+                if !start.isRepeat, !quiet {
+                    note("using macOS voice \(voice ?? "from System Settings")")
+                }
+                for (index, block) in blocks.enumerated() {
+                    progress.reached(start.block + index)
+                    try await NotificationSystemSpeech.speak(
+                        block.text, voice: voice, volume: narration.volume,
+                        speed: Double(narration.speed), onStarted: {})
+                }
+            }
+            return (narrate, {})
+        case .model(let options):
+            // One output for every attempt, so starting over does not load the
+            // model again.
+            let output = MLXSpeechOutput(
+                checkpoint: options.checkpoint,
+                configuration: options.configuration,
+                sampling: narration.sampling,
+                playbackRate: { [speed = narration.speed] in speed },
+                playbackVolume: { [volume = narration.volume] in volume },
+                onPreparation: { stage in
+                    guard !quiet else { return }
+                    report(stage)
+                }
+            )
+            let narrate: Narrate = { blocks, start in
+                if !start.isRepeat, !quiet {
+                    describe(options, narration: narration, blocks: blocks)
+                }
+                try await synthesize(
+                    blocks, output: output, narration: narration, progress: progress,
+                    firstBlock: start.block, quiet: quiet)
+            }
+            return (narrate, { await output.unload() })
+        }
+    }
+
+    /// Announced only once it is this instance's turn, so a skipped one never
+    /// prints as though it were speaking.
+    private static func describe(
+        _ options: VoiceSayOptions, narration: NarrationOptions, blocks: [SpeechNarrationBlock]
+    ) {
+        note("using \(options.checkpoint.displayName) · \(describe(options.configuration))")
+        if let second = MLXNarrationVoices.cast(narrator: options.configuration).secondSpeaker,
+            blocks.contains(where: { $0.role != .narrator })
+        {
+            note("headings, quotes, and asides: voice \(second.displayName)")
+        }
+        let seed = narration.sampling.seed.map { " · seed \($0)" } ?? ""
+        let speed = narration.speed == 1 ? "" : " · speed \(narration.speed)x"
+        note("temperature \(narration.sampling.temperature ?? 0.9)\(seed)\(speed)")
     }
 
     private static func synthesize(
         _ blocks: [SpeechNarrationBlock],
-        options: VoiceSayOptions,
+        output: MLXSpeechOutput,
         narration: NarrationOptions,
+        progress: NarrationProgress,
+        firstBlock: Int,
         quiet: Bool
     ) async throws {
-        if !quiet {
-            // Announced only once the lock is held, so a skipped instance never
-            // prints as though it were speaking.
-            note(
-                "using \(options.checkpoint.displayName) · "
-                    + "\(describe(options.configuration))"
-            )
-            if let second = MLXNarrationVoices.cast(narrator: options.configuration).secondSpeaker,
-                blocks.contains(where: { $0.role != .narrator })
-            {
-                note("headings, quotes, and asides: voice \(second.displayName)")
-            }
-            let seed = narration.sampling.seed.map { " · seed \($0)" } ?? ""
-            let speed = narration.speed == 1 ? "" : " · speed \(narration.speed)x"
-            note("temperature \(narration.sampling.temperature ?? 0.9)\(seed)\(speed)")
+        let started = ContinuousClock.now
+        try await output.prepare()
+        if narration.timings {
+            let elapsed = started.duration(to: .now) / .seconds(1)
+            note(String(format: "model preparation: %.2fs", elapsed))
         }
-        let output = MLXSpeechOutput(
-            checkpoint: options.checkpoint,
-            configuration: options.configuration,
-            sampling: narration.sampling,
-            playbackRate: { [speed = narration.speed] in speed },
-            playbackVolume: { [volume = narration.volume] in volume },
-            onPreparation: { stage in
-                guard !quiet else { return }
-                report(stage)
-            }
-        )
-        do {
-            let started = ContinuousClock.now
-            try await output.prepare()
-            if narration.timings {
-                let elapsed = started.duration(to: .now) / .seconds(1)
-                note(String(format: "model preparation: %.2fs", elapsed))
-            }
-            let terminal = narration.controls ? VoiceSayTerminal() : nil
-            defer { terminal?.stop() }
-            try await withThrowingTaskGroup(of: Void.self) { group in
-                if let terminal {
-                    group.addTask {
-                        await listenForPause(
-                            terminal, output: output, announce: narration.announcePause,
-                            volume: Float(narration.volume)
-                        )
-                    }
+        let terminal = narration.controls ? VoiceSayTerminal() : nil
+        defer { terminal?.stop() }
+        try await withThrowingTaskGroup(of: Void.self) { group in
+            if let terminal {
+                group.addTask {
+                    await listenForPause(
+                        terminal, output: output, progress: progress,
+                        announce: narration.announcePause, volume: Float(narration.volume)
+                    )
                 }
-                defer { group.cancelAll() }
-                try await output.narrate(
-                    blocks, streaming: narration.streaming,
-                    onStart: {
-                        if terminal?.start() == true, !quiet {
-                            note("Space: pause/resume · Ctrl-C: stop")
-                        }
-                    },
-                    onTiming: { timing in
-                        guard narration.timings else { return }
-                        let format =
-                            "segment %d (%@): synthesis %.2fs · audio %.2fs · trimmed %.2fs"
-                            + " · longest internal quiet %.2fs · queue wait %.2fs"
-                            + " · playback idle total %.2fs"
-                        note(
-                            String(
-                                format: format,
-                                timing.index, timing.role.rawValue,
-                                timing.generationSeconds, timing.audioSeconds,
-                                timing.trimmedSeconds, timing.longestInternalSilenceSeconds,
-                                timing.queueWaitSeconds, timing.playbackIdleSeconds
-                            )
-                        )
-                    },
-                    onSkipped: { index, reason in
-                        note("skipped segment \(index) (\(reason.rawValue))")
-                    }
-                )
             }
-        } catch {
-            await output.unload()
-            throw error
+            defer { group.cancelAll() }
+            try await output.narrate(
+                blocks, streaming: narration.streaming,
+                onStart: {
+                    if terminal?.start() == true, !quiet {
+                        note("Space: pause/resume · Ctrl-C: stop")
+                    }
+                },
+                onTiming: { if narration.timings { report($0) } },
+                onSkipped: { index, reason in
+                    note("skipped segment \(index) (\(reason.rawValue))")
+                },
+                onBlock: { progress.reached(firstBlock + $0) }
+            )
         }
-        await output.unload()
+    }
+
+    private static func report(_ timing: SpeechSegmentTiming) {
+        let format =
+            "segment %d (%@): synthesis %.2fs · audio %.2fs · trimmed %.2fs"
+            + " · longest internal quiet %.2fs · queue wait %.2fs"
+            + " · playback idle total %.2fs"
+        note(
+            String(
+                format: format,
+                timing.index, timing.role.rawValue,
+                timing.generationSeconds, timing.audioSeconds,
+                timing.trimmedSeconds, timing.longestInternalSilenceSeconds,
+                timing.queueWaitSeconds, timing.playbackIdleSeconds
+            )
+        )
     }
 
     private static func listenForPause(
-        _ terminal: VoiceSayTerminal, output: MLXSpeechOutput, announce: Bool, volume: Float
+        _ terminal: VoiceSayTerminal, output: MLXSpeechOutput, progress: NarrationProgress,
+        announce: Bool, volume: Float
     ) async {
         let feedback = announce ? await AppleSpeechOutput(playbackVolume: { volume }) : nil
         var announcement: Task<Void, Never>?
@@ -455,12 +597,24 @@ struct VoiceSay: AsyncParsableCommand {
             guard !Task.isCancelled else { break }
             announcement?.cancel()
             _ = await announcement?.result
-            let paused = await output.togglePause()
-            note(paused ? "Paused — Space to resume" : "Resumed")
-            if paused, let feedback {
-                announcement = Task {
+            if progress.isPaused {
+                guard progress.resume() else {
+                    note("Voice is listening — press Space again when it has finished")
+                    continue
+                }
+                _ = await output.togglePause()
+                note("Resumed")
+                continue
+            }
+            guard await output.togglePause() else { continue }
+            progress.pause()
+            note("Paused — Space to resume")
+            if let feedback {
+                let spoken = Task {
                     _ = try? await feedback.speak("Paused", voiceIdentifier: nil)
                 }
+                progress.announcePause(spoken)
+                announcement = spoken
             }
         }
         announcement?.cancel()
@@ -566,11 +720,13 @@ struct VoiceSay: AsyncParsableCommand {
 enum Engine: String, CaseIterable, ExpressibleByArgument {
     case qwen3
     case breeze
+    case system
 
-    var family: MLXSpeechModelFamily {
+    var family: MLXSpeechModelFamily? {
         switch self {
         case .qwen3: .qwen3
         case .breeze: .breeze
+        case .system: nil
         }
     }
 }

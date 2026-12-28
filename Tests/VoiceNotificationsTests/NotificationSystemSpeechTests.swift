@@ -1,3 +1,4 @@
+import AVFAudio
 import Darwin
 import Foundation
 import Synchronization
@@ -15,6 +16,9 @@ final class NotificationSystemSpeechTests: XCTestCase {
         XCTAssertEqual(info.st_mode & 0o777, 0o600)
         XCTAssertEqual(info.st_nlink, 0)
         let command = NotificationSystemSpeech.sayCommand(input: input, output: nil)
+        let named = NotificationSystemSpeech.sayCommand(
+            input: input, voice: "Samantha", output: nil)
+        XCTAssertEqual(named.arguments, ["-v", "Samantha", "-f", "-"])
         XCTAssertEqual(command.executableURL?.path, "/usr/bin/say")
         XCTAssertEqual(command.arguments, ["-f", "-"])
         let stdin = try XCTUnwrap(command.standardInput as? FileHandle)
@@ -117,6 +121,76 @@ final class NotificationSystemSpeechTests: XCTestCase {
         XCTAssertEqual(renders.withLock { $0 }, 2)
         let folder = try XCTUnwrap(directory.withLock { $0 })
         XCTAssertFalse(FileManager.default.fileExists(atPath: folder.path))
+    }
+
+    func testARecordingOutlivesTheFileItCameFrom() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+            UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let original = folder.appendingPathComponent("clip.wav")
+        XCTAssertThrowsError(try NotificationSystemSpeech.Recording(copying: original))
+        try Data("not audio".utf8).write(to: original)
+        XCTAssertThrowsError(try NotificationSystemSpeech.Recording(copying: original))
+
+        let format = try XCTUnwrap(
+            AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_000))
+        buffer.frameLength = 4_000
+        try AVAudioFile(forWriting: original, settings: format.settings).write(from: buffer)
+        var recording: NotificationSystemSpeech.Recording? = try .init(copying: original)
+        let copy = try XCTUnwrap(recording?.file)
+        XCTAssertEqual(recording?.duration, .seconds(0.5))
+        try FileManager.default.removeItem(at: original)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path))
+        recording = nil
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: copy.deletingLastPathComponent().path))
+    }
+
+    func testARecordingCanComeFromAnotherProgramsOutput() throws {
+        let format = try XCTUnwrap(
+            AVAudioFormat(standardFormatWithSampleRate: 8_000, channels: 1))
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_000))
+        buffer.frameLength = 4_000
+        let original = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "\(UUID().uuidString).wav")
+        try AVAudioFile(forWriting: original, settings: format.settings).write(from: buffer)
+        // Nothing but the open file is left, as when the program has exited.
+        let input = try FileHandle(forReadingFrom: original)
+        try FileManager.default.removeItem(at: original)
+        XCTAssertEqual(
+            try NotificationSystemSpeech.Recording(reading: input).duration, .seconds(0.5))
+        XCTAssertThrowsError(try NotificationSystemSpeech.Recording(reading: .nullDevice))
+    }
+
+    func testAKilledProgramLeavesNoPlayerOrFilesBehind() async throws {
+        for isDismissed in [false, true] {
+            let player = process("/bin/sleep", ["30"])
+            try player.run()
+            defer { player.terminate() }
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+                "it's private \(UUID().uuidString)")
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            // Being killed closes the pipes without dismissing anything.
+            var cleanups = [
+                try KilledProcessCleanup(ending: player.processIdentifier),
+                try KilledProcessCleanup(deleting: folder),
+            ]
+            if isDismissed {
+                for cleanup in cleanups { cleanup.dismiss() }
+            }
+            cleanups.removeAll()
+            func isCleanedUp() -> Bool {
+                !player.isRunning && !FileManager.default.fileExists(atPath: folder.path)
+            }
+            for _ in 0..<(isDismissed ? 50 : 1_000) where !isCleanedUp() {
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            XCTAssertEqual(player.isRunning, isDismissed)
+            XCTAssertEqual(FileManager.default.fileExists(atPath: folder.path), isDismissed)
+        }
     }
 
     func testInputIsValidatedBeforeLaunchingSpeech() async {

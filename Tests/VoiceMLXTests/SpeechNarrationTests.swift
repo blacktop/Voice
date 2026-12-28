@@ -201,6 +201,33 @@ final class SpeechNarrationTests: XCTestCase {
         XCTAssertTrue(player.stopped)
     }
 
+    func testCancellationSilencesPlaybackBeforeTheModelStops() async throws {
+        let runtime = SuspendingMLXTTSRuntime()
+        let player = NarrationTestPlayer()
+        let output = MLXSpeechOutput(
+            runtime: runtime, configuration: .preset(.ryan, style: nil), player: player)
+        let speaking = Task { try await output.narrate(narrator("Slow to stop.")) }
+        await runtime.waitUntilSynthesisStarts()
+        try await player.enqueue(samples: [0.1], sampleRate: 24_000)
+        XCTAssertFalse(player.stopped)
+        speaking.cancel()
+        for _ in 0..<1_000 where !player.stopped { try await Task.sleep(for: .milliseconds(1)) }
+        XCTAssertTrue(player.stopped, "the listener may already be dictating")
+        await runtime.releaseSynthesis()
+        _ = await speaking.result
+    }
+
+    func testEachBlockIsReportedAsItIsHeard() async throws {
+        let blocks = Mutex<[Int]>([])
+        let output = MLXSpeechOutput(
+            runtime: NarrationTestRuntime(), configuration: .preset(.ryan, style: nil),
+            player: NarrationTestPlayer())
+        try await output.narrate(
+            narrator("One.\n\nTwo.") + narrator("Three."),
+            onBlock: { block in blocks.withLock { $0.append(block) } })
+        XCTAssertEqual(blocks.withLock { $0 }, [0, 0, 1])
+    }
+
     func testEmptySegmentIsReportedAndLaterSegmentsStillPlay() async throws {
         for streaming in [false, true] {
             let player = NarrationTestPlayer()
@@ -331,6 +358,35 @@ final class SpeechNarrationTests: XCTestCase {
         XCTAssertTrue(cancelled.withLock { $0 }, "cancelled playback left synthesis running")
     }
 
+    func testCancellingDoesNotWaitForTheAudioSystem() async throws {
+        let isSlow = Mutex(false)
+        let audioSystem = DispatchSemaphore(value: 0)
+        let playing = expectation(description: "first chunk playing")
+        let player = NarrationTestPlayer(
+            hold: true,
+            onStop: {
+                guard isSlow.withLock({ $0 }) else { return }
+                _ = audioSystem.wait(timeout: .now() + 10)
+            },
+            onAttempt: { index in if index == 1 { playing.fulfill() } })
+        let output = MLXSpeechOutput(
+            runtime: NarrationTestRuntime(sampleCount: 24_000, loudnessStep: 0.01),
+            configuration: .preset(.ryan, style: nil), player: player)
+        let speaking = Task { try await output.narrate(narrator("Still speaking.")) }
+        await fulfillment(of: [playing], timeout: 3)
+
+        // This is what opening the microphone does.
+        isSlow.withLock { $0 = true }
+        let start = ContinuousClock.now
+        speaking.cancel()
+        XCTAssertLessThan(start.duration(to: .now), .seconds(5))
+
+        isSlow.withLock { $0 = false }
+        for _ in 0..<3 { audioSystem.signal() }
+        _ = await speaking.result
+        XCTAssertTrue(player.stopped)
+    }
+
     func testOversizedAudioCancelsThatSegmentAndContinues() async throws {
         for streaming in [false, true] {
             let player = NarrationTestPlayer()
@@ -452,14 +508,17 @@ private final class NarrationTestPlayer: SpeechChunkPlaying, Sendable {
     private let hold: Bool
     private let onAttempt: @Sendable (Int) -> Void
     private let onDrain: @Sendable () -> Void
+    private let onStop: @Sendable () -> Void
 
     init(
         hold: Bool = false,
         onDrain: @escaping @Sendable () -> Void = {},
+        onStop: @escaping @Sendable () -> Void = {},
         onAttempt: @escaping @Sendable (Int) -> Void = { _ in }
     ) {
         self.hold = hold
         self.onDrain = onDrain
+        self.onStop = onStop
         self.onAttempt = onAttempt
     }
 
@@ -486,7 +545,10 @@ private final class NarrationTestPlayer: SpeechChunkPlaying, Sendable {
         onDrain()
         try await queue.awaitDrain()
     }
+    func mark(_ action: @escaping @Sendable () -> Void) { queue.mark(action) }
+
     func stop() {
+        onStop()
         state.withLock {
             $0.stopped = true
             $0.paused = false

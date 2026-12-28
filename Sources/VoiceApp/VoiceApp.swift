@@ -16,6 +16,7 @@ struct VoiceApplication: App {
                 text, voice: voice, onPlaybackStarted: started)
         }
         notificationDetailsWindow = window
+        notificationDelegate.setSpeechScheduler(model.speechScheduler)
         notificationDelegate.setDetailsHandler { [window] details in window.show(details) }
     }
 

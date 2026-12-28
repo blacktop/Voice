@@ -16,14 +16,16 @@ import Foundation
 /// has to detect and break. Swift's `Synchronization.Mutex` does not apply:
 /// it is an in-process primitive.
 ///
-/// The lock is advisory, so it excludes only participants that take it. Today
-/// that is `voice-say` and notification replay. The app's planning speech and
-/// model preparation still run without it, so those can race with a CLI.
+/// The lock is advisory, so it excludes only participants that take it: today
+/// `voice-say` and notification replay. While the app is running they also take
+/// turns through its `SpeechScheduler`, which covers planning speech too; the
+/// lock is what still separates two `voice-say` runs without the app. Model
+/// preparation in the app takes neither, so it can race with a CLI.
 public enum SpeechLock {
     /// What to do when another process already holds the lock. The choice
     /// belongs to the caller: it depends on whether the utterance matters more
     /// than its timing, which a lock cannot know.
-    public enum Contention {
+    public enum Contention: Sendable {
         /// Give up and let the caller move on.
         case skip
         /// Queue behind the current holder.

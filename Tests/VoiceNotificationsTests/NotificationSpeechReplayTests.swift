@@ -66,6 +66,20 @@ final class NotificationSpeechReplayTests: XCTestCase {
         XCTAssertEqual(calls.withLock { $0 }, 1)
     }
 
+    func testSpeechHeardToTheEndIsNotReportedAsInterrupted() async throws {
+        // The microphone opens just as the last word ends.
+        @Sendable func cancelThisTask() { withUnsafeCurrentTask { $0?.cancel() } }
+        try await Task {
+            try await NotificationSpeechReplay.speak("One.", onStarted: {}) { _, _ in
+                cancelThisTask()
+            }
+        }.value
+        try await Task {
+            try await NotificationSystemSpeech.speakRendered(
+                "One.", onStarted: {}, render: { _ in }, play: { _, _ in cancelThisTask() })
+        }.value
+    }
+
     func testInvalidInputNeverReachesTheSpeaker() async {
         for text in ["", "embedded\0null", String(repeating: "x", count: 8 * 1024 * 1024 + 1)] {
             do {

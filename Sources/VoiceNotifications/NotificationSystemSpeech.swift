@@ -1,3 +1,4 @@
+import AVFAudio
 import Darwin
 import Foundation
 
@@ -22,31 +23,78 @@ public enum NotificationSystemSpeech {
     /// Siri voices among them, ignore say's embedded commands or apply them
     /// partway through a clip.
     public static func speak(
-        _ text: String, volume: Double, speed: Double,
+        _ text: String, voice: String? = nil, volume: Double, speed: Double,
         onStarted: @escaping @Sendable () -> Void
     ) async throws {
         guard volume < 1 || speed != 1 else {
             try await NotificationSpeechReplay.speak(text, onStarted: onStarted) { chunk, started in
-                try await say(chunk, onStarted: started)
+                try await say(chunk, voice: voice, onStarted: started)
             }
             return
         }
         try await speakRendered(
             text, onStarted: onStarted,
-            render: { section in try await say(section.text, to: section.file) },
+            render: { section in try await say(section.text, voice: voice, to: section.file) },
             play: { section, started in
                 let process = playCommand(section.file, volume: volume, speed: speed)
                 try await run(process, timeout: timeLimit(section.text), onStarted: started)
             })
     }
 
+    /// A private copy of an audio file, deleted with this value. Whoever asked
+    /// for it to be played may delete the original before its turn comes.
+    public final class Recording: Sendable {
+        let file: URL
+        let duration: Duration
+        private let directory: PrivateDirectory
+
+        public convenience init(copying original: URL) throws {
+            try self.init(name: original.lastPathComponent) { file in
+                try FileManager.default.copyItem(at: original, to: file)
+            }
+        }
+
+        public convenience init(reading input: FileHandle) throws {
+            try self.init(name: "recording") { file in
+                try Data().write(to: file)
+                let output = try FileHandle(forWritingTo: file)
+                while let part = try input.read(upToCount: 1 << 20), !part.isEmpty {
+                    try output.write(contentsOf: part)
+                }
+                try output.close()
+            }
+        }
+
+        private init(name: String, fill: (URL) throws -> Void) throws {
+            directory = try PrivateDirectory()
+            file = directory.url.appendingPathComponent(name)
+            do {
+                try fill(file)
+                let audio = try AVAudioFile(forReading: file)
+                duration = .seconds(Double(audio.length) / audio.processingFormat.sampleRate)
+            } catch {
+                directory.delete()
+                throw error
+            }
+        }
+
+        deinit { directory.delete() }
+    }
+
+    public static func play(_ recording: Recording, volume: Double, speed: Double) async throws {
+        try await run(
+            playCommand(recording.file, volume: volume, speed: speed),
+            timeout: recording.duration / speed * 1.5 + .seconds(15), onStarted: {})
+    }
+
     /// Without `file`, say plays the text itself; with it, say only renders.
     private static func say(
-        _ text: String, to file: URL? = nil, onStarted: @escaping @Sendable () -> Void = {}
+        _ text: String, voice: String?, to file: URL? = nil,
+        onStarted: @escaping @Sendable () -> Void = {}
     ) async throws {
         let input = try await BlockingCall.run { try inputFile(Data(text.utf8)) }
         defer { try? input.close() }
-        let process = sayCommand(input: input, output: file)
+        let process = sayCommand(input: input, voice: voice, output: file)
         try await run(process, timeout: timeLimit(text), onStarted: onStarted)
     }
 
@@ -61,8 +109,8 @@ public enum NotificationSystemSpeech {
     ) async throws {
         try Task.checkCancellation()
         var chunks = try NotificationSpeechChunks(text)
-        let directory = try await BlockingCall.run { try privateDirectory() }
-        defer { try? FileManager.default.removeItem(at: directory) }
+        let directory = try await BlockingCall.run { try PrivateDirectory() }
+        defer { directory.delete() }
         var limit = firstRenderedSectionBytes
         var count = 0
         func nextSection() -> RenderedSection? {
@@ -70,7 +118,7 @@ public enum NotificationSystemSpeech {
             limit = min(limit * 2, NotificationSpeechChunks.maximumBytes)
             count += 1
             return RenderedSection(
-                text: chunk, file: directory.appendingPathComponent("\(count).aiff"))
+                text: chunk, file: directory.url.appendingPathComponent("\(count).aiff"))
         }
         var current = nextSection()
         if let current { try await render(current) }
@@ -84,7 +132,6 @@ public enum NotificationSystemSpeech {
             try await rendered
             current = following
         }
-        try Task.checkCancellation()
     }
 
     private static func renderIfPresent(
@@ -93,8 +140,10 @@ public enum NotificationSystemSpeech {
         if let section { try await render(section) }
     }
 
-    static func sayCommand(input: FileHandle, output: URL?) -> Process {
-        let arguments = (output.map { ["-o", $0.path] } ?? []) + ["-f", "-"]
+    static func sayCommand(input: FileHandle, voice: String? = nil, output: URL?) -> Process {
+        let arguments =
+            (voice.map { ["-v", $0] } ?? []) + (output.map { ["-o", $0.path] } ?? [])
+            + ["-f", "-"]
         return command("/usr/bin/say", arguments, input: input)
     }
 
@@ -124,14 +173,24 @@ public enum NotificationSystemSpeech {
         .seconds(max(60, text.utf8.count))
     }
 
-    /// Rendered audio is as private as the text it speaks.
-    static func privateDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("voice-speech-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: false,
-            attributes: [.posixPermissions: 0o700])
-        return directory
+    /// Holds audio files, which are as private as the text they speak.
+    private final class PrivateDirectory: Sendable {
+        let url: URL
+        private let cleanup: KilledProcessCleanup?
+
+        init() throws {
+            url = FileManager.default.temporaryDirectory
+                .appendingPathComponent("voice-speech-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(
+                at: url, withIntermediateDirectories: false,
+                attributes: [.posixPermissions: 0o700])
+            cleanup = try? KilledProcessCleanup(deleting: url)
+        }
+
+        func delete() {
+            try? FileManager.default.removeItem(at: url)
+            cleanup?.dismiss()
+        }
     }
 
     /// An unlinked, private file avoids pipe backpressure, SIGPIPE, argument
@@ -176,18 +235,24 @@ public enum NotificationSystemSpeech {
         }
         try await withTaskCancellationHandler {
             do {
-                try await BlockingCall.run { try process.run() }
+                let cleanup = try await BlockingCall.run {
+                    try process.run()
+                    return try? KilledProcessCleanup(ending: process.processIdentifier)
+                }
+                defer { cleanup?.dismiss() }
                 try Task.checkCancellation()
                 // say has no public first-audio callback. This reports the
                 // handoff to macOS, which owns speech startup and playback.
                 onStarted()
                 let status = try await terminationStatus(exits, timeout: timeout)
-                try Task.checkCancellation()
                 guard status == 0 else {
+                    try Task.checkCancellation()
                     throw VoiceNotificationError("macOS speech failed (exit status \(status))")
                 }
             } catch {
                 await stop(process)
+                // It may have finished just as it was cancelled.
+                if error is CancellationError, process.terminationStatus == 0 { return }
                 throw error
             }
         } onCancel: {

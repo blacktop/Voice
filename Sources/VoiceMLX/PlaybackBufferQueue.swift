@@ -22,6 +22,9 @@ final class PlaybackBufferQueue: Sendable {
         var idleSeconds = 0.0
         var isPaused = false
         var hasPlayed = false
+        var queuedTotal = 0
+        var playedTotal = 0
+        var marks: [(position: Int, action: @Sendable () -> Void)] = []
     }
 
     private let capacity: Int
@@ -46,6 +49,7 @@ final class PlaybackBufferQueue: Sendable {
                             state.drainedAt = nil
                         }
                         state.pendingCount += 1
+                        state.queuedTotal += 1
                         return .success(Reservation(generation: state.generation))
                     }
                     state.waiters.append(Waiter(id: id, continuation: continuation))
@@ -68,31 +72,49 @@ final class PlaybackBufferQueue: Sendable {
     }
 
     func complete(_ reservation: Reservation) {
-        let (waiter, drain) = state.withLock {
+        let (waiter, drain, reached) = state.withLock {
             (state: inout State) -> (
                 (CheckedContinuation<Reservation, Error>, Reservation)?,
-                CheckedContinuation<Void, Error>?
+                CheckedContinuation<Void, Error>?, [@Sendable () -> Void]
             ) in
             guard reservation.generation == state.generation, state.pendingCount > 0 else {
-                return (nil, nil)
+                return (nil, nil, [])
             }
+            state.playedTotal += 1
+            let reached = state.marks.prefix { $0.position <= state.playedTotal }.map(\.action)
+            state.marks.removeFirst(reached.count)
             if !state.waiters.isEmpty {
                 let continuation = state.waiters.removeFirst().continuation
                 let replacement = Reservation(generation: state.generation)
-                return ((continuation, replacement), nil)
+                state.queuedTotal += 1
+                return ((continuation, replacement), nil, reached)
             }
             state.pendingCount -= 1
-            guard state.pendingCount == 0 else { return (nil, nil) }
+            guard state.pendingCount == 0 else { return (nil, nil, reached) }
             state.hasPlayed = true
             state.drainedAt = state.isPaused ? nil : .now
             let drain = state.drainContinuation
             state.drainContinuation = nil
-            return (nil, drain)
+            return (nil, drain, reached)
         }
+        for action in reached { action() }
         if let (continuation, reservation) = waiter {
             continuation.resume(returning: reservation)
         }
         drain?.resume()
+    }
+
+    /// Runs `action` when everything queued so far has been played, which is
+    /// when whatever is queued next starts to be heard. A cancelled caller's
+    /// audio may already have been discarded unheard, so it is ignored.
+    func mark(_ action: @escaping @Sendable () -> Void) {
+        let isReached = state.withLock { state in
+            guard !Task.isCancelled else { return false }
+            guard state.playedTotal < state.queuedTotal else { return true }
+            state.marks.append((state.queuedTotal, action))
+            return false
+        }
+        if isReached { action() }
     }
 
     func awaitDrain() async throws {
@@ -125,6 +147,9 @@ final class PlaybackBufferQueue: Sendable {
             state.idleSeconds = 0
             state.isPaused = false
             state.hasPlayed = false
+            state.queuedTotal = 0
+            state.playedTotal = 0
+            state.marks.removeAll()
             return captured
         }
         for waiter in waiters {

@@ -15,7 +15,6 @@ public enum NotificationSpeechReplay {
             try Task.checkCancellation()
             try await speak(chunk) { playback.report() }
         }
-        try Task.checkCancellation()
     }
 
     private final class PlaybackStart: Sendable {
