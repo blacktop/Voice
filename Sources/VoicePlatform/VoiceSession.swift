@@ -32,6 +32,7 @@ public actor VoiceSession {
     private var assembler = TranscriptAssembler()
     private var recognitionTask: Task<Void, Never>?
     private var recognitionError: Error?
+    private var insertionTask: Task<Void, Error>?
     private var destination: Destination?
     private var mode: CleanupMode = .conservative
     private var phase: VoiceSessionPhase = .idle
@@ -576,7 +577,10 @@ public actor VoiceSession {
                         cleanupSource: cleaned.source
                     )
                 )
-                try await injector.insert(cleaned.text, into: target)
+                let insertion = Task { try await injector.insert(cleaned.text, into: target) }
+                insertionTask = insertion
+                defer { insertionTask = nil }
+                try await insertion.value
                 try ensureActive(captureID)
                 let historyError = await persist(kind: .insertedPrompt, text: cleaned.text)
                 try ensureActive(captureID)
@@ -616,6 +620,10 @@ public actor VoiceSession {
         releaseRequested = false
         recognitionTask?.cancel()
         recognitionTask = nil
+        // Typing runs in its own task and would otherwise go on after the turn
+        // is reported as cancelled.
+        insertionTask?.cancel()
+        _ = await insertionTask?.result
         await recognizer.cancel()
         await pendingTransport?.disconnect()
         await transport?.interrupt()

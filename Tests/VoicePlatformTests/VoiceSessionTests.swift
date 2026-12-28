@@ -1,3 +1,4 @@
+import ApplicationServices
 import CryptoKit
 import Foundation
 import Security
@@ -461,6 +462,21 @@ final class VoiceSessionTests: XCTestCase {
         }
     }
 
+    func testCancelStopsTextThatIsStillBeingTyped() async throws {
+        let injector = TypingTargetInjector()
+        let session = makeSession(
+            recognizer: TestSpeechRecognizer(text: "type this"), injector: injector)
+        await session.beginDictation(mode: .conservative)
+        let turn = Task { await session.endCapture() }
+        await injector.typingStarted.wait()
+
+        await session.cancel()
+
+        let stopped = await injector.stopped
+        XCTAssertTrue(stopped, "typing must have ended by the time cancel returns")
+        await turn.value
+    }
+
     func testAnAppVoiceMayNotControlIsNamedAndOffersSettings() async throws {
         let failure = try await failedPresentation(for: .applicationNotAllowed(name: "ChatGPT"))
 
@@ -533,6 +549,26 @@ private struct FailingTargetInjector: TargetInjecting {
 
     @MainActor
     func insert(_: String, into _: InputTarget) async throws { throw error }
+}
+
+@MainActor
+private final class TypingTargetInjector: TargetInjecting {
+    nonisolated let typingStarted = AsyncGate()
+    private(set) var stopped = false
+
+    nonisolated init() {}
+
+    func captureTarget() throws -> InputTarget {
+        InputTarget(
+            pid: 1, element: AXUIElementCreateApplication(1), bundleIdentifier: nil, window: nil,
+            fingerprint: TargetFingerprint(role: nil, subrole: nil, frame: nil))
+    }
+
+    func insert(_: String, into _: InputTarget) async throws {
+        await typingStarted.open()
+        defer { stopped = true }
+        try await Task.sleep(for: .seconds(10))
+    }
 }
 
 private actor TestSpeechRecognizer: SpeechRecognizing {

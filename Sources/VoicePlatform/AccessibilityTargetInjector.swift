@@ -52,10 +52,10 @@ public enum TargetInjectionError: LocalizedError, Sendable {
 
 public struct InputTarget: @unchecked Sendable {
     public let pid: pid_t
-    fileprivate let element: AXUIElement
-    fileprivate let bundleIdentifier: String?
-    fileprivate let window: AXUIElement?
-    fileprivate let fingerprint: TargetFingerprint
+    let element: AXUIElement
+    let bundleIdentifier: String?
+    let window: AXUIElement?
+    let fingerprint: TargetFingerprint
 }
 
 /// Identity-independent description of a focused control. Some hosts (Zed's
