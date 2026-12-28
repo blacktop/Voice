@@ -31,6 +31,10 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
     private var contextualStrings: [String] = []
     private var isPrepared = false
     private var isCapturing = false
+    /// Set once `start()` has handed out its stream.
+    private var hasStarted = false
+    /// The capture failed after it started and was transcribed without `stop()`.
+    private var endedEarly = false
     private var generation: UUID?
     private var outputContinuation: AsyncThrowingStream<TranscriptEvent, Error>.Continuation?
     private var inferenceTask: Task<MLXDecodingResult, Error>?
@@ -80,6 +84,8 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
             throw MLXSpeechRecognizerError.alreadyRunning
         }
         pendingCaptureError = nil
+        hasStarted = false
+        endedEarly = false
 
         let pair = AsyncThrowingStream<TranscriptEvent, Error>.makeStream(
             bufferingPolicy: .unbounded
@@ -107,6 +113,7 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
             capture.cancel()
             throw takeoverError()
         }
+        hasStarted = true
         return pair.stream
     }
 
@@ -123,48 +130,43 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
     }
 
     public func stop() async throws {
-        if let pendingCaptureError {
-            self.pendingCaptureError = nil
-            throw pendingCaptureError
-        }
-        guard isCapturing, let activeGeneration = generation else {
+        // The stream already carries the words heard and why listening ended.
+        if endedEarly { return }
+        guard isCapturing, let generation else {
             throw MLXSpeechRecognizerError.notRunning
         }
         isCapturing = false
+        try await transcribe(generation: generation)
+    }
 
-        let audio: MLXCapturedAudio
+    /// Ends the capture and streams its transcript, followed by `interruption`
+    /// when the capture ended on its own.
+    private func transcribe(
+        generation activeGeneration: UUID, endedBy interruption: Error? = nil
+    ) async throws {
         do {
-            audio = try capture.stop()
-        } catch {
-            finish(generation: activeGeneration, throwing: error)
-            throw error
-        }
-        guard audio.duration >= 0.08 else {
-            let error = MLXSpeechRecognizerError.emptyAudio
-            finish(generation: activeGeneration, throwing: error)
-            throw error
-        }
-        if shouldSkipSilentShortAudio(),
-            MLXShortAudioSilenceAssessment.isSilent(
-                samples: audio.samples,
-                sampleRate: audio.sampleRate
-            )
-        {
-            let error = MLXSpeechRecognizerError.emptyAudio
-            finish(generation: activeGeneration, throwing: error)
-            throw error
-        }
+            let audio = try capture.stop()
+            guard audio.duration >= 0.08 else {
+                throw MLXSpeechRecognizerError.emptyAudio
+            }
+            if shouldSkipSilentShortAudio(),
+                MLXShortAudioSilenceAssessment.isSilent(
+                    samples: audio.samples,
+                    sampleRate: audio.sampleRate
+                )
+            {
+                throw MLXSpeechRecognizerError.emptyAudio
+            }
 
-        let context = contextualStrings
-        let decoder = decoder
-        let task = Task {
-            try await decoder.transcribe(
-                samples: audio.samples,
-                contextualStrings: context
-            )
-        }
-        inferenceTask = task
-        do {
+            let context = contextualStrings
+            let decoder = decoder
+            let task = Task {
+                try await decoder.transcribe(
+                    samples: audio.samples,
+                    contextualStrings: context
+                )
+            }
+            inferenceTask = task
             let result = try await task.value
             try Task.checkCancellation()
             guard generation == activeGeneration else {
@@ -190,9 +192,9 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
                     peakMemoryGB: result.peakMemoryGB
                 )
             )
-            finish(generation: activeGeneration)
+            finish(generation: activeGeneration, throwing: interruption)
         } catch {
-            finish(generation: activeGeneration, throwing: error)
+            finish(generation: activeGeneration, throwing: interruption ?? error)
             throw error
         }
     }
@@ -201,6 +203,7 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
         let task = inferenceTask
         generation = nil
         isCapturing = false
+        endedEarly = false
         pendingCaptureError = nil
         capture.cancel()
         task?.cancel()
@@ -216,12 +219,18 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
         await decoder.unload()
     }
 
-    private func handleCaptureFailure(_ error: Error, generation: UUID) {
-        guard self.generation == generation else { return }
-        capture.cancel()
+    private func handleCaptureFailure(_ error: Error, generation: UUID) async {
+        guard self.generation == generation, isCapturing else { return }
         isCapturing = false
-        pendingCaptureError = error
-        finish(generation: generation, throwing: error)
+        guard hasStarted else {
+            capture.cancel()
+            pendingCaptureError = error
+            finish(generation: generation, throwing: error)
+            return
+        }
+        endedEarly = true
+        // A transcription failure ends the stream with `error` as well.
+        try? await transcribe(generation: generation, endedBy: error)
     }
 
     private func finish(generation: UUID, throwing error: Error? = nil) {

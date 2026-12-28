@@ -477,6 +477,41 @@ final class VoiceSessionTests: XCTestCase {
         await turn.value
     }
 
+    func testWordsHeardBeforeTheMicrophoneIsLostAreInsertedOnRelease() async throws {
+        let toldToRelease = expectation(description: "overlay stops saying Listening")
+        let injector = TypingTargetInjector(duration: .zero)
+        let session = makeSession(
+            recognizer: InterruptedRecognizer(text: "keep these words"), injector: injector,
+            onPresentation: { presentation in
+                guard presentation.message.contains("Release the hotkey") else { return }
+                XCTAssertEqual(presentation.phase, .finalizing)
+                toldToRelease.fulfill()
+            })
+        await session.beginDictation(mode: .conservative)
+        await fulfillment(of: [toldToRelease], timeout: 3)
+        let early = await injector.inserted
+        XCTAssertNil(early, "nothing may be typed while the hotkey is held")
+
+        await session.endCapture()
+
+        let inserted = await injector.inserted
+        XCTAssertEqual(inserted, "Keep these words.")
+    }
+
+    func testLosingTheMicrophoneBeforeAnyWordsReportsWhy() async throws {
+        let presentations = AsyncStream<VoicePresentation>.makeStream()
+        let session = makeSession(
+            recognizer: InterruptedRecognizer(text: ""),
+            injector: TypingTargetInjector(duration: .zero),
+            onPresentation: { presentations.continuation.yield($0) })
+        await session.beginDictation(mode: .conservative)
+        await session.endCapture()
+        presentations.continuation.finish()
+
+        let failure = await presentations.stream.first { $0.phase == .failed }
+        XCTAssertEqual(failure?.message, "The test microphone was unplugged.")
+    }
+
     func testAnAppVoiceMayNotControlIsNamedAndOffersSettings() async throws {
         let failure = try await failedPresentation(for: .applicationNotAllowed(name: "ChatGPT"))
 
@@ -554,9 +589,13 @@ private struct FailingTargetInjector: TargetInjecting {
 @MainActor
 private final class TypingTargetInjector: TargetInjecting {
     nonisolated let typingStarted = AsyncGate()
+    private let duration: Duration
+    private(set) var inserted: String?
     private(set) var stopped = false
 
-    nonisolated init() {}
+    nonisolated init(duration: Duration = .seconds(10)) {
+        self.duration = duration
+    }
 
     func captureTarget() throws -> InputTarget {
         InputTarget(
@@ -564,11 +603,30 @@ private final class TypingTargetInjector: TargetInjecting {
             fingerprint: TargetFingerprint(role: nil, subrole: nil, frame: nil))
     }
 
-    func insert(_: String, into _: InputTarget) async throws {
+    func insert(_ text: String, into _: InputTarget) async throws {
         await typingStarted.open()
         defer { stopped = true }
-        try await Task.sleep(for: .seconds(10))
+        try await Task.sleep(for: duration)
+        inserted = text
     }
+}
+
+private struct InterruptedRecognizer: SpeechRecognizing {
+    let text: String
+
+    func prepare(contextualStrings _: [String]) async throws {}
+
+    func start() async throws -> AsyncThrowingStream<TranscriptEvent, Error> {
+        AsyncThrowingStream { continuation in
+            continuation.yield(
+                TranscriptEvent(text: text, startTime: 0, duration: 1, isFinal: true))
+            continuation.finish(
+                throwing: VoiceCoreError.unavailable("The test microphone was unplugged."))
+        }
+    }
+
+    func stop() async throws {}
+    func cancel() async {}
 }
 
 private actor TestSpeechRecognizer: SpeechRecognizing {

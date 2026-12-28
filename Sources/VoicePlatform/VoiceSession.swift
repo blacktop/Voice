@@ -536,18 +536,19 @@ public actor VoiceSession {
         )
 
         do {
-            try await recognizer.stop()
+            // A recognizer that ended on its own has nothing left to stop.
+            if recognitionError == nil {
+                try await recognizer.stop()
+            }
             try ensureActive(captureID)
             await recognitionTask?.value
             try ensureActive(captureID)
             recognitionTask = nil
-            if let recognitionError {
-                self.recognitionError = nil
-                throw recognitionError
-            }
+            let interruption = recognitionError
+            recognitionError = nil
             let transcript = assembler.transcript
             guard !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                throw VoiceCoreError.emptyTranscript
+                throw interruption ?? VoiceCoreError.emptyTranscript
             }
 
             phase = .cleaning
@@ -586,7 +587,9 @@ public actor VoiceSession {
                 try ensureActive(captureID)
                 reset(
                     message: historyError.map { "Inserted; history was not saved: \($0)" }
-                        ?? "Inserted locally"
+                        ?? (interruption == nil
+                            ? "Inserted locally"
+                            : "Inserted what was heard before listening stopped")
                 )
             case .planning:
                 try await sendPlanningPrompt(cleaned, captureID: captureID)
@@ -743,6 +746,19 @@ public actor VoiceSession {
     private func recordRecognitionError(_ error: Error, captureID: UUID) {
         guard activeCaptureID == captureID else { return }
         recognitionError = error
+        guard phase == .listening else { return }
+        Self.logger.error("listening ended early: \(error.localizedDescription, privacy: .public)")
+        // The overlay must stop saying "Listening", but the turn waits for the
+        // release: text typed while the hotkey is held could trigger shortcuts.
+        publish(
+            .init(
+                phase: .finalizing,
+                message: assembler.transcript.text.isEmpty
+                    ? error.localizedDescription
+                    : "Listening stopped early. Release the hotkey to use what was heard.",
+                isConnectedPlanning: isPlanningDestination
+            )
+        )
     }
 
     private func sendPlanningPrompt(

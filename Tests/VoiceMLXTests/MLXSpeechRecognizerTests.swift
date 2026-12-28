@@ -180,33 +180,29 @@ final class MLXSpeechRecognizerTests: XCTestCase {
         }
     }
 
-    func testCaptureFailureIsPreservedForStop() async throws {
-        let capture = FailureCapture()
-        let recognizer = MLXSpeechRecognizer(
-            model: .qwenSmall,
-            capture: capture,
-            decoder: TestDecoder(text: "unused")
-        )
-        try await recognizer.prepare(contextualStrings: [])
-        let stream = try await recognizer.start()
+    func testLosingTheMicrophoneStreamsWhatWasHeardAndThenTheReason() async throws {
+        for (samples, expected) in [(1_600, ["the words so far"]), (0, [])] {
+            let capture = FailureCapture(sampleCount: samples)
+            let recognizer = MLXSpeechRecognizer(
+                model: .qwenSmall,
+                capture: capture,
+                decoder: TestDecoder(text: "the words so far")
+            )
+            try await recognizer.prepare(contextualStrings: [])
+            let stream = try await recognizer.start()
 
-        capture.fail(with: MLXSpeechRecognizerError.audioDeviceChanged)
-        do {
-            for try await _ in stream {}
-            XCTFail("Expected the transcript stream to report the capture failure")
-        } catch let error as MLXSpeechRecognizerError {
-            guard case .audioDeviceChanged = error else {
-                return XCTFail("Unexpected stream error: \(error)")
-            }
-        }
+            capture.fail(with: MLXSpeechRecognizerError.audioDeviceChanged)
+            var heard: [String] = []
+            do {
+                for try await event in stream { heard.append(event.text) }
+                XCTFail("Expected the transcript stream to report the capture failure")
+            } catch MLXSpeechRecognizerError.audioDeviceChanged {}
 
-        do {
+            XCTAssertEqual(heard, expected)
             try await recognizer.stop()
-            XCTFail("Expected stop() to preserve the capture failure")
-        } catch let error as MLXSpeechRecognizerError {
-            guard case .audioDeviceChanged = error else {
-                return XCTFail("Unexpected stop error: \(error)")
-            }
+            // The next turn starts normally.
+            _ = try await recognizer.start()
+            await recognizer.cancel()
         }
     }
 
@@ -329,8 +325,13 @@ private actor BlockingDecoder: MLXSpeechDecoding {
 
 private final class FailureCapture: MLXAudioCapturing, @unchecked Sendable {
     private let lock = NSLock()
+    private let sampleCount: Int
     private var failureHandler: (@Sendable (Error) -> Void)?
     private var isRunning = false
+
+    init(sampleCount: Int) {
+        self.sampleCount = sampleCount
+    }
 
     func start(onFailure: @escaping @Sendable (Error) -> Void) async throws {
         lock.withLock {
@@ -346,7 +347,8 @@ private final class FailureCapture: MLXAudioCapturing, @unchecked Sendable {
             throw MLXSpeechRecognizerError.notRunning
         }
         isRunning = false
-        return MLXCapturedAudio(samples: [0], sampleRate: 16_000)
+        return MLXCapturedAudio(
+            samples: [Float](repeating: 0.25, count: sampleCount), sampleRate: 16_000)
     }
 
     func cancel() {

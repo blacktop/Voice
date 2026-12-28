@@ -122,6 +122,15 @@ final class MLXAudioCaptureTests: XCTestCase {
         )
     }
 
+    func testAudioHeardBeforeAFailureIsKept() throws {
+        let failure = MLXSpeechRecognizerError.audioDeviceChanged
+        let audio = try MLXAudioCapture.audio(
+            from: [[0.1, 0.2], [0.3]], sampleRate: 16_000, endedBy: failure)
+        XCTAssertEqual(audio.samples, [0.1, 0.2, 0.3])
+        XCTAssertThrowsError(
+            try MLXAudioCapture.audio(from: [], sampleRate: 16_000, endedBy: failure))
+    }
+
     // MARK: - Configuration-change race guards
 
     func testConfigurationChangeMidCaptureFailsSession() {

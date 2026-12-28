@@ -220,14 +220,20 @@ final class MLXAudioCapture: MLXAudioCapturing, @unchecked Sendable {
             clearStateLocked()
             return (captured, error)
         }
-        if let error = state.1 {
+        return try Self.audio(from: state.0, sampleRate: sampleRate, endedBy: state.1)
+    }
+
+    /// A capture that ended early still returns what it heard. Only one that
+    /// heard nothing reports why it ended.
+    static func audio(
+        from chunks: [[Float]], sampleRate: Double, endedBy error: Error?
+    ) throws -> MLXCapturedAudio {
+        if let error, chunks.isEmpty {
             throw error
         }
-
-        let count = state.0.reduce(into: 0) { $0 += $1.count }
         var samples: [Float] = []
-        samples.reserveCapacity(count)
-        for chunk in state.0 {
+        samples.reserveCapacity(chunks.reduce(0) { $0 + $1.count })
+        for chunk in chunks {
             samples.append(contentsOf: chunk)
         }
         return MLXCapturedAudio(samples: samples, sampleRate: sampleRate)
