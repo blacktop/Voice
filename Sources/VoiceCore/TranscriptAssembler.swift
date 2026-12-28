@@ -20,12 +20,7 @@ public struct TranscriptAssembler: Sendable {
             if existing.isFinal, !incoming.isFinal {
                 return false
             }
-            // Half-open audio ranges that merely touch are consecutive, not
-            // overlapping. Expanding both ends by the tail tolerance would
-            // delete adjacent finalized chunks under frequent finalization.
-            let overlaps =
-                incoming.startTime < existing.endTime
-                && existing.startTime < incoming.endTime
+            let overlaps = Self.overlap(existing, incoming)
             let replacesVolatileTail =
                 !existing.isFinal
                 && abs(incoming.startTime - existing.startTime) <= tolerance
@@ -44,6 +39,14 @@ public struct TranscriptAssembler: Sendable {
         }
         segments.append(incoming)
         segments.sort(by: Self.precedesInPresentationOrder)
+    }
+
+    /// Ranges that merely touch are consecutive, not overlapping. An end time is
+    /// a rounded sum, so 0.1 + 0.2 ends after a phrase that starts at 0.3; a
+    /// microsecond absorbs that and is far shorter than one audio sample.
+    private static func overlap(_ lhs: TranscriptSegment, _ rhs: TranscriptSegment) -> Bool {
+        let rounding = 0.000_001
+        return lhs.startTime < rhs.endTime - rounding && rhs.startTime < lhs.endTime - rounding
     }
 
     private static func precedesInPresentationOrder(
@@ -66,9 +69,7 @@ public struct TranscriptAssembler: Sendable {
         let overlappingFinal =
             segments
             .filter { existing in
-                existing.isFinal
-                    && existing.startTime < incoming.endTime
-                    && incoming.startTime < existing.endTime
+                existing.isFinal && Self.overlap(existing, incoming)
             }
             .max { $0.endTime < $1.endTime }
         guard let overlappingFinal else {

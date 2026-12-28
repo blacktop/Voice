@@ -59,6 +59,14 @@ final class TranscriptAssemblerTests: XCTestCase {
         XCTAssertEqual(assembler.transcript.segments.count, 2)
     }
 
+    func testFinalizedChunksThatTouchAfterRoundingAreBothPreserved() {
+        var assembler = TranscriptAssembler()
+        assembler.apply(event("do not", start: 0.1, duration: 0.2, final: true))
+        assembler.apply(event("delete", start: 0.3, duration: 0.2, final: true))
+
+        XCTAssertEqual(assembler.transcript.text, "do not delete")
+    }
+
     func testFinalizedPrefixDoesNotEraseDisjointVolatileTail() {
         var assembler = TranscriptAssembler()
         assembler.apply(event("draft tail", start: 2, duration: 1, final: false))
