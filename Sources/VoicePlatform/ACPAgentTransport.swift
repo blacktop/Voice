@@ -1351,13 +1351,13 @@ enum ACPTerminalAuthenticationScript {
             #!/bin/zsh
             if cd -- \(shellQuote(configuration.projectURL.standardizedFileURL.path)); then
               \(command)
-              status=$?
+              login_status=$?
             else
-              status=1
+              login_status=1
             fi
-            /usr/bin/printf '%d\\n' "$status" > \(shellQuote(temporaryStatusURL.path))
+            /usr/bin/printf '%d\\n' "$login_status" > \(shellQuote(temporaryStatusURL.path))
             /bin/mv -f \(shellQuote(temporaryStatusURL.path)) \(shellQuote(statusURL.path))
-            exit "$status"
+            exit "$login_status"
             """
     }
 

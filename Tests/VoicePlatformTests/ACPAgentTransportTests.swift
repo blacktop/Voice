@@ -1043,7 +1043,45 @@ final class ACPTerminalAuthenticationScriptTests: XCTestCase {
         XCTAssertTrue(script.contains("'AUTH_SOURCE=Voice'\\''s terminal'"))
         XCTAssertTrue(script.contains("'/tmp/status file.tmp'"))
         XCTAssertTrue(script.contains("'/tmp/status file'"))
-        XCTAssertTrue(script.contains("else\n  status=1"))
+    }
+
+    func testScriptReportsTheLoginResult() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let method = try ACPAuthenticationMethod(
+            json: .object([
+                "id": .string("login"), "name": .string("Login"), "type": .string("terminal"),
+            ])
+        )
+        let missing = directory.appendingPathComponent("missing", isDirectory: true)
+        for (project, exitCode, expected) in [
+            (directory, 0, 0), (directory, 7, 7), (missing, 0, 1),
+        ] {
+            let statusURL = directory.appendingPathComponent("exit-status")
+            let scriptURL = directory.appendingPathComponent("Authenticate.command")
+            let script = ACPTerminalAuthenticationScript.contents(
+                configuration: AgentConfiguration(
+                    executableURL: URL(fileURLWithPath: "/bin/sh"), projectURL: project,
+                    arguments: ["-c", "exit \(exitCode)"]),
+                method: method,
+                statusURL: statusURL
+            )
+            try script.write(to: scriptURL, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o700], ofItemAtPath: scriptURL.path)
+
+            let process = Process()
+            process.executableURL = scriptURL
+            process.standardError = FileHandle.nullDevice
+            try process.run()
+            process.waitUntilExit()
+
+            XCTAssertEqual(Int(process.terminationStatus), expected)
+            XCTAssertEqual(
+                try String(contentsOf: statusURL, encoding: .utf8), "\(expected)\n")
+        }
     }
 }
 
