@@ -50,6 +50,24 @@ final class PromptCleanupTests: XCTestCase {
         XCTAssertEqual(result.source, .deterministic)
     }
 
+    func testCodeWordsSurviveCleanup() async {
+        let cases = [
+            "return err if the file is missing": "Return err if the file is missing.",
+            "er, if err is not nil, errr return err": "If err is not nil, return err.",
+            "use std::vector for this": "Use std::vector for this.",
+            "call std::mem::take() here": "Call std::mem::take() here.",
+            "open /tmp/foo um": "Open /tmp/foo",
+        ]
+        for (source, expected) in cases {
+            let result = await DeterministicPromptCleaner().clean(
+                Transcript(text: source),
+                mode: .conservative,
+                protectedSpans: ProtectedSpanDetector().detect(in: source)
+            )
+            XCTAssertEqual(result.text, expected)
+        }
+    }
+
     func testFillerRemovalDoesNotLeaveLeadingPunctuation() async {
         let result = await DeterministicPromptCleaner().clean(
             Transcript(text: "um... okay start"),

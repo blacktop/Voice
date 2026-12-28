@@ -495,19 +495,14 @@ public struct DeterministicPromptNormalizer: Sendable {
         // masked, so punctuation inside a protected URL or identifier cannot
         // truncate it.
         let finalSentence = Self.finalSentence(of: text)
+        let endsWithVerbatimSpan = masked.endsWithVerbatimSpan(text)
         text = masked.restoring(in: text)
         text = text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         guard !text.isEmpty else {
             return ""
         }
-        guard
-            shouldAppendTerminalPunctuation(
-                to: text,
-                originalSource: source,
-                protectedSpans: spans
-            )
-        else {
+        guard !endsWithVerbatimSpan, !Self.endsWithTerminalPunctuation(text) else {
             return text
         }
 
@@ -551,34 +546,8 @@ public struct DeterministicPromptNormalizer: Sendable {
         return mutable as String
     }
 
-    private func shouldAppendTerminalPunctuation(
-        to text: String,
-        originalSource: String,
-        protectedSpans: [ProtectedSpan]
-    ) -> Bool {
-        guard let last = text.unicodeScalars.last else {
-            return false
-        }
-        let terminalCharacters = CharacterSet(charactersIn: ".!?;:)]}\"'`")
-        if terminalCharacters.contains(last) {
-            return false
-        }
-
-        let originalLength = endOffsetExcludingTrailingWhitespace(in: originalSource)
-        return !protectedSpans.contains { span in
-            span.kind != .negation && span.range.upperBound == originalLength
-        }
-    }
-
-    private func endOffsetExcludingTrailingWhitespace(in text: String) -> Int {
-        var trailingUTF16Length = 0
-        for scalar in text.unicodeScalars.reversed() {
-            guard CharacterSet.whitespacesAndNewlines.contains(scalar) else {
-                break
-            }
-            trailingUTF16Length += String(scalar).utf16.count
-        }
-        return (text as NSString).length - trailingUTF16Length
+    private static func endsWithTerminalPunctuation(_ text: String) -> Bool {
+        text.last.map { ".!?;:)]}\"'`".contains($0) } ?? false
     }
 }
 
@@ -591,7 +560,7 @@ extension DeterministicPromptNormalizer {
     fileprivate static let colonCommand = CompiledExpression(#"(?i)\bcolon\b"#)
     fileprivate static let commaCommand = CompiledExpression(#"(?i)\bcomma\b"#)
     fileprivate static let fillerWords = CompiledExpression(
-        #"(?i)(?<![\p{L}\p{N}_])(?:um+|uh+|erm+|er+|ah+|hmm+)(?![\p{L}\p{N}_])(?:[.!?]+(?=\s|$))?"#
+        #"(?i)(?<![\p{L}\p{N}_])(?:um+|uh+|erm+|er|er{3,}|ah+|hmm+)(?![\p{L}\p{N}_])(?:[.!?]+(?=\s|$))?"#
     )
     fileprivate static let horizontalWhitespaceRuns = CompiledExpression(#"[ \t]+"#)
     fileprivate static let spacePaddedNewlines = CompiledExpression(#" *\n *"#)
@@ -724,6 +693,11 @@ extension ProtectedSpanDetector {
             priority: 600
         ),
         DetectorPattern(
+            #"\b[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)+(?:\(\))?"#,
+            kind: .identifier,
+            priority: 550
+        ),
+        DetectorPattern(
             #"(?<![\p{L}\p{N}_])(?:@|\$)[A-Za-z_][A-Za-z0-9_]*\b"#,
             kind: .code,
             priority: 500
@@ -806,7 +780,7 @@ private struct EditBudget: Sendable {
 
 private struct MaskedText: Sendable {
     let text: String
-    private let replacements: [(marker: String, original: String)]
+    private let replacements: [(marker: String, span: ProtectedSpan)]
 
     init?(source: String, protectedSpans: [ProtectedSpan]) {
         let sourceString = source as NSString
@@ -838,7 +812,7 @@ private struct MaskedText: Sendable {
         }
         let suffix = "\u{E001}"
         let replacements = ordered.enumerated().map { index, span in
-            (marker: "\(prefix)\(index)\(suffix)", original: span.text)
+            (marker: "\(prefix)\(index)\(suffix)", span: span)
         }
 
         let mutable = NSMutableString(string: source)
@@ -853,9 +827,16 @@ private struct MaskedText: Sendable {
         self.replacements = replacements
     }
 
+    /// Whether the text stops at a path, command, or other token that a
+    /// sentence mark would change. A negation is an ordinary word.
+    func endsWithVerbatimSpan(_ maskedText: String) -> Bool {
+        let end = maskedText.trimmingCharacters(in: .whitespacesAndNewlines)
+        return replacements.contains { $0.span.kind != .negation && end.hasSuffix($0.marker) }
+    }
+
     func restoring(in maskedText: String) -> String {
         replacements.reduce(maskedText) { partial, replacement in
-            partial.replacingOccurrences(of: replacement.marker, with: replacement.original)
+            partial.replacingOccurrences(of: replacement.marker, with: replacement.span.text)
         }
     }
 }
