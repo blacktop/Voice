@@ -122,10 +122,10 @@ path, which keeps raw ASR quality and cleanup quality separable during
 evaluation. Settings retains the last raw and cleaned strings in memory only so
 the next bad turn can be attributed without saving microphone audio.
 
-The integration pins `mlx-audio-swift` 0.1.3, MLX Swift 0.31.3, MLX Swift LM
-3.31.3, Swift Transformers 1.2.1, and immutable Hugging Face revisions for both
-Qwen3 models plus Granite 4.0 Speech 1B 5-bit, Cohere Transcribe 2B 8-bit, and
-Parakeet TDT 0.6B v3. Downloads use an explicit unauthenticated `HubClient` and
+The integration pins each direct Swift package to an exact version, listed in
+[Third-party software](third-party.md), and immutable Hugging Face revisions for
+both Qwen3 models plus Granite 4.0 Speech 1B 5-bit, Cohere Transcribe 2B 8-bit,
+and Parakeet TDT 0.6B v3. Downloads use an explicit unauthenticated `HubClient` and
 public Hugging Face storage/CDN infrastructure; Voice does not consult shell
 configuration or credentials. Qwen and Granite tokenizer parsing uses a
 separate explicitly offline, cacheless `HubApi` with a fixed empty token rather

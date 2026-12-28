@@ -9,30 +9,24 @@ let package = Package(
         .library(name: "VoiceMLXRuntime", targets: ["VoiceMLXRuntime"])
     ],
     dependencies: [
-        // A fork of upstream main at d20cbd66 (Breeze TTS 2, #255, untagged)
-        // plus one commit: the official non-streaming prompt layout for
-        // Qwen3-TTS CustomVoice / VoiceDesign, which keeps the speaking rate
-        // flat across a long utterance. Move back to upstream `exact:` at the
-        // next release that includes both.
         .package(
-            url: "https://github.com/blacktop/mlx-audio-swift.git",
-            revision: "c1b0cbf21cc105a1a6e81509f9dfa2df9ea0500d"
+            url: "https://github.com/Neywa-Labs/mlx-audio-swift.git",
+            exact: "0.2.2"
         ),
+        // Not 0.33.1: its release builds run MLX's debug-only graph checks, which
+        // nearly doubles Qwen3-TTS synthesis time. Fixed upstream after 0.33.1 by
+        // ml-explore/mlx-swift#537, so take the next release that includes it.
         .package(
             url: "https://github.com/ml-explore/mlx-swift.git",
-            exact: "0.31.6"
-        ),
-        .package(
-            url: "https://github.com/ml-explore/mlx-swift-lm.git",
-            exact: "3.31.4"
+            exact: "0.33.0"
         ),
         .package(
             url: "https://github.com/huggingface/swift-huggingface.git",
-            exact: "0.10.1"
+            exact: "1.0.2"
         ),
         .package(
             url: "https://github.com/huggingface/swift-transformers.git",
-            exact: "1.3.4"
+            exact: "1.4.0"
         ),
     ],
     targets: [
@@ -44,7 +38,6 @@ let package = Package(
                 .product(name: "MLXAudioTTS", package: "mlx-audio-swift"),
                 .product(name: "MLX", package: "mlx-swift"),
                 .product(name: "MLXNN", package: "mlx-swift"),
-                .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
                 .product(name: "HuggingFace", package: "swift-huggingface"),
                 .product(name: "Hub", package: "swift-transformers"),
                 .product(name: "Tokenizers", package: "swift-transformers"),
@@ -59,6 +52,7 @@ let package = Package(
             name: "VoiceMLXRuntimeTests",
             dependencies: [
                 "VoiceMLXRuntime",
+                .product(name: "MLXAudioCore", package: "mlx-audio-swift"),
                 .product(name: "MLXAudioSTT", package: "mlx-audio-swift"),
             ]
         ),

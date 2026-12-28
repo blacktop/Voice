@@ -7,11 +7,10 @@ and `just release` reject resolution that differs from that lock file.
 
 | Component | Pin | License |
 | --- | --- | --- |
-| [MLX Audio Swift](https://github.com/Blaizzy/mlx-audio-swift) | main `d20cbd660424c9f202363306ef4ff4595a199356` (2026-09-02, untagged; first commit with Breeze TTS 2) | [MIT](https://github.com/Blaizzy/mlx-audio-swift/blob/d20cbd660424c9f202363306ef4ff4595a199356/LICENSE) |
-| [MLX Swift](https://github.com/ml-explore/mlx-swift) | 0.31.6 (`0bb916c67f4b9e5c682cbe02a42c701c93ab5021`) | [MIT](https://github.com/ml-explore/mlx-swift/blob/0bb916c67f4b9e5c682cbe02a42c701c93ab5021/LICENSE) |
-| [MLX Swift LM](https://github.com/ml-explore/mlx-swift-lm) | 3.31.4 (`bd4b7434e6bdb588c7ef55706ff8904cb7fd4c57`) | [MIT](https://github.com/ml-explore/mlx-swift-lm/blob/bd4b7434e6bdb588c7ef55706ff8904cb7fd4c57/LICENSE) |
-| [Swift Hugging Face](https://github.com/huggingface/swift-huggingface) | 0.10.1 (`b5403ed09403f674601fd1123e07c5b32914d16f`) | [Apache-2.0](https://github.com/huggingface/swift-huggingface/blob/b5403ed09403f674601fd1123e07c5b32914d16f/LICENSE) |
-| [Swift Transformers](https://github.com/huggingface/swift-transformers) | 1.3.4 (`c21fdcde390313a6d98d8e33a346f2c3486c3ab0`) | [Apache-2.0](https://github.com/huggingface/swift-transformers/blob/c21fdcde390313a6d98d8e33a346f2c3486c3ab0/LICENSE) |
+| [MLX Audio Swift](https://github.com/Neywa-Labs/mlx-audio-swift) | 0.2.2 (`ea001a1087a813abd1d73d7267fb9f807bddb319`) | [MIT](https://github.com/Neywa-Labs/mlx-audio-swift/blob/ea001a1087a813abd1d73d7267fb9f807bddb319/LICENSE) |
+| [MLX Swift](https://github.com/ml-explore/mlx-swift) | 0.33.0 (`7ede4fd6d05f63305c1c0ebf4f8c1909a637c574`) | [MIT](https://github.com/ml-explore/mlx-swift/blob/7ede4fd6d05f63305c1c0ebf4f8c1909a637c574/LICENSE) |
+| [Swift Hugging Face](https://github.com/huggingface/swift-huggingface) | 1.0.2 (`4937896c2202083ddeb7af4396ab6be909c5b572`) | [Apache-2.0](https://github.com/huggingface/swift-huggingface/blob/4937896c2202083ddeb7af4396ab6be909c5b572/LICENSE) |
+| [Swift Transformers](https://github.com/huggingface/swift-transformers) | 1.4.0 (`402a8a1105f52038b0949d9596981fc9e32bed17`) | [Apache-2.0](https://github.com/huggingface/swift-transformers/blob/402a8a1105f52038b0949d9596981fc9e32bed17/LICENSE) |
 
 The optional model weights are downloaded only after the user selects a model;
 they are not bundled with Voice. Every runtime download is pinned to the exact

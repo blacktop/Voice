@@ -3,7 +3,6 @@ internal import HuggingFace
 @preconcurrency internal import MLX
 internal import MLXAudioCore
 internal import MLXAudioTTS
-internal import MLXLMCommon
 import Synchronization
 
 public enum MLXTTSModelAccessPolicy: Sendable {

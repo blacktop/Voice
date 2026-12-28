@@ -79,9 +79,8 @@ Document narration prepares one paragraph while earlier audio plays. A
 paragraph under about 500 characters stays in one synthesis call, which helps
 keep the voice consistent. Longer paragraphs split between sentences; a single
 sentence over 600 characters may split at a clause. For Qwen3 preset and
-described voices, the runtime prefills the complete text before generation to
-avoid the pacing drift of its streaming prompt layout. This comes from the
-pinned mlx-audio-swift patch.
+described voices, mlx-audio-swift prefills the complete text before generation
+to avoid the pacing drift of Qwen's streaming prompt layout.
 
 One loaded model produces audio in order. The player holds at most four
 segments, plus one being prepared. Each segment is capped at 90 seconds of
@@ -99,7 +98,8 @@ that pause normalization.
 The default temperature is 0.6, below the model's 0.9, to reduce changes in
 pitch and energy between utterances. `--temperature` adjusts the tradeoff with
 expressiveness; 0 selects greedy sampling. `--seed` resets the sampler for
-each utterance so a document can be read the same way again. Top-k is 50.
+each utterance so a document can be read the same way again; Breeze ignores it.
+Top-k is 50.
 Described voices can choose a slightly different speaker on each call, so a
 preset or clone is steadier for long reads.
 

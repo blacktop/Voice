@@ -133,7 +133,7 @@ struct VoiceSay: AsyncParsableCommand {
         help: """
             Restart the sampler from this seed for every utterance, so a \
             document narrates the same way each time and the opening of each \
-            utterance draws the same noise.
+            utterance draws the same noise. Breeze ignores it.
             """
     )
     var seed: UInt64?

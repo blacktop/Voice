@@ -1,8 +1,8 @@
 import Foundation
 internal import Hub
 @preconcurrency internal import MLX
+internal import MLXAudioCore
 internal import MLXAudioSTT
-internal import MLXLMCommon
 internal import MLXNN
 internal import Tokenizers
 
@@ -68,7 +68,7 @@ enum StrictLocalASRModelLoader {
         return model
     }
 
-    // Mirrors the MIT-licensed mlx-audio-swift 0.1.3 local Qwen factory solely
+    // Mirrors the MIT-licensed mlx-audio-swift 0.2.2 local Qwen factory solely
     // so Voice can inject an explicit offline HubApi into tokenizer loading.
     static func generateQwenTokenizerJSONIfMissing(
         in modelDirectory: URL

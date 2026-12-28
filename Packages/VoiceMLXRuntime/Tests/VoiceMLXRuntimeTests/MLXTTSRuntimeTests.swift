@@ -1,5 +1,5 @@
 import Foundation
-internal import MLXLMCommon
+internal import MLXAudioCore
 import Testing
 
 @testable import VoiceMLXRuntime
