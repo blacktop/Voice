@@ -94,6 +94,11 @@ stopped the answer or asked the agent something else.
 `KilledProcessCleanup` ends the player and deletes its private files if
 `voice-say` is killed: a helper process waits on a pipe that closes with it.
 
+`DirectSpeechHold` covers `say` commands that never ask for a turn. While the
+microphone is open it looks for the user's `say` processes that are producing
+sound and suspends them. A small helper process does the suspending and resumes
+the command when its input pipe closes, which also happens if Voice crashes.
+
 `CodexAppServerTransport` launches the selected executable directly, without a
 shell or credential inspection. It requests a read-only sandbox, disables
 approvals, blocks network in the turn policy, and sends only finalized text.

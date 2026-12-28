@@ -323,6 +323,7 @@ final class VoiceAppModel {
     /// keeps the waiting programs' connections within the 4,096 files that the
     /// notification server makes room for.
     let speechScheduler = SpeechScheduler(limit: 1_024)
+    private let directSpeechHold = DirectSpeechHold()
     @ObservationIgnored
     private var mlxSpeechOutput: MLXSpeechOutput?
     @ObservationIgnored
@@ -336,8 +337,9 @@ final class VoiceAppModel {
         injector: injector,
         speechOutput: ScheduledSpeechOutput(engine: speechRouter, scheduler: speechScheduler),
         historyStore: historyStore,
-        onMicrophoneChange: { [speechScheduler] isOpen in
+        onMicrophoneChange: { [speechScheduler, directSpeechHold] isOpen in
             speechScheduler.setMicrophoneOpen(isOpen)
+            directSpeechHold.setMicrophoneOpen(isOpen)
         },
         onPresentation: { [weak self] presentation in
             Task { @MainActor [weak self] in

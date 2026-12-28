@@ -16,6 +16,7 @@
 | ACP model, effort, mode, and other select choices | App `UserDefaults` domain | Successful string choices only, scoped to the selected ACP launcher; boolean session toggles are not retained |
 | Spoken response | `AVSpeechSynthesizer`, or the opt-in local Qwen3-TTS model in this process | Not retained by Voice; MLX synthesis receives the response text only and produces audio in memory |
 | Speech from `voice-say` while Voice is running | The `voice-say` process | Voice learns only that the program wants to speak, never the text or audio. `--play` works from a private temporary copy of the recording, deleted when it ends or is killed |
+| Other programs' `say` commands during a dictation | Core Audio's process list, checked only while the microphone is open | Voice reads each process's ID, path, and owner to find `say`, and keeps nothing |
 | Voice-clone reference clip | Local file chosen by the user, read by the local Qwen3-TTS Base model | Never uploaded; conditioned in memory per session; the file path and transcript persist in `UserDefaults` |
 | Local history | App support file | Off by default; AES-GCM; bounded to 500 entries; disabling history does not delete existing data |
 | History key | macOS Keychain | `WhenUnlockedThisDeviceOnly` |

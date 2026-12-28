@@ -51,6 +51,10 @@ is over. A new message waits for the dictation to end even without `--wait`.
 `voice-say` does not start Voice for this. Without the app it speaks right away,
 and separate invocations still take turns with each other.
 
+A `say` command that another program runs directly cannot take a turn. Voice
+pauses it during a dictation and lets it continue where it stopped. Audio from
+other players, such as `afplay` or a browser, is not affected.
+
 Use `just install-cli` instead of copying the executable by itself. MLX needs
 the Metal resource bundles beside the real binary; the installer keeps them
 together and puts an exec wrapper on PATH. The app also includes a copy at
