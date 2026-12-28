@@ -56,7 +56,7 @@ struct VoiceSay: AsyncParsableCommand {
 
     @Flag(
         name: .long,
-        help: "Play raw model chunks immediately instead of preparing narration segments.")
+        help: "Start playing before each segment is fully synthesized, without adjusting pauses.")
     var stream = false
 
     @Flag(

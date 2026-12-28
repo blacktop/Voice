@@ -282,8 +282,8 @@ public actor MLXSpeechOutput: SpeechOutputting {
 
     /// CLI narration: each block is read in the voice cast for its role. By
     /// default paragraph-sized groups are synthesized ahead of playback and
-    /// only their quiet edges are normalized; `streaming` plays raw model
-    /// chunks as the app does.
+    /// only their quiet edges are normalized; `streaming` plays audio
+    /// during synthesis, as the app does.
     public func narrate(
         _ blocks: [SpeechNarrationBlock],
         streaming: Bool = false,
@@ -378,7 +378,7 @@ public actor MLXSpeechOutput: SpeechOutputting {
     /// Segments each block and casts its voice. Blocks are paragraph-sized,
     /// so within the budget each is one utterance and the voice cannot change
     /// inside it; the rest after a block comes from its role. Streaming plays
-    /// raw model chunks, so rests are not inserted there.
+    /// audio during synthesis and adds no rests.
     static func utterances(
         for blocks: [SpeechNarrationBlock], voices: MLXNarrationVoices,
         sampling: MLXTTSSampling = defaultSampling, streaming: Bool

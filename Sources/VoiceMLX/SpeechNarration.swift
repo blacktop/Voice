@@ -95,13 +95,14 @@ enum SpeechNarration {
         onPlaybackStarted: @escaping @Sendable () -> Void = {}
     ) async throws {
         var producedAudio = false
+        var leveler = SpeechLeveler()
         let playback = PlaybackStart(onPlaybackStarted)
         for (index, utterance) in utterances.enumerated() {
             try Task.checkCancellation()
             do {
                 let timing = try await render(
                     utterance, index: index + 1, runtime: runtime, player: player,
-                    streaming: streaming, playback: playback)
+                    streaming: streaming, leveler: &leveler, playback: playback)
                 if timing.audioSeconds > 0 {
                     producedAudio = true
                 } else {
@@ -147,17 +148,16 @@ enum SpeechNarration {
             return Double(sampleCount) / sampleRate
         }
 
-        mutating func observe(_ chunk: MLXTTSAudioChunk, buffering: Bool) throws {
+        mutating func observe(_ chunk: MLXTTSAudioChunk, streaming: Bool) throws {
             guard isValid(chunk, sampleRate: sampleRate) else {
                 throw SpeechNarrationError.invalidAudio
             }
             sampleRate = chunk.sampleRate
             guard chunk.samples.count <= Int(chunk.sampleRate * 90) - sampleCount else {
                 throw SpeechNarrationError.audioLimitExceeded(
-                    streamedAudio: !buffering && sampleCount > 0)
+                    streamedAudio: streaming && sampleCount > 0)
             }
             sampleCount += chunk.samples.count
-            if buffering { samples.append(contentsOf: chunk.samples) }
             silence.observe(chunk.samples, sampleRate: chunk.sampleRate)
         }
     }
@@ -165,14 +165,17 @@ enum SpeechNarration {
     /// Owns the stream until it finishes or its producer has been cancelled.
     private static func render(
         _ utterance: SpeechUtterance, index: Int, runtime: any MLXTTSRuntimeServing,
-        player: any SpeechChunkPlaying, streaming: Bool, playback: PlaybackStart
+        player: any SpeechChunkPlaying, streaming: Bool, leveler: inout SpeechLeveler,
+        playback: PlaybackStart
     ) async throws -> SpeechSegmentTiming {
         let started = ContinuousClock.now
         let chunks = try await runtime.synthesize(
             text: utterance.text, request: utterance.request, language: "English")
+        leveler.begin(role: utterance.role)
         do {
             var audio = try await collect(
-                chunks, player: player, streaming: streaming, playback: playback)
+                chunks, player: player, streaming: streaming, leveler: &leveler,
+                playback: playback)
             let generation = max(
                 0, started.duration(to: .now) / .seconds(1) - audio.queueWaitSeconds)
             var trimmed = 0.0
@@ -196,25 +199,38 @@ enum SpeechNarration {
         }
     }
 
-    /// All utterances are capped at 90 seconds. Streaming enqueues each
-    /// chunk immediately and retains no audio for later playback.
+    /// All utterances are capped at 90 seconds. Streaming enqueues audio as
+    /// soon as the leveler releases it, about two seconds behind the model.
     private static func collect(
         _ chunks: AsyncThrowingStream<MLXTTSAudioChunk, Error>,
-        player: any SpeechChunkPlaying, streaming: Bool, playback: PlaybackStart
+        player: any SpeechChunkPlaying, streaming: Bool, leveler: inout SpeechLeveler,
+        playback: PlaybackStart
     ) async throws -> SegmentAudio {
         var audio = SegmentAudio()
+        func deliver(_ samples: [Float]) async throws {
+            guard streaming else {
+                audio.samples += samples
+                return
+            }
+            guard !samples.isEmpty, let sampleRate = audio.sampleRate else { return }
+            let queued = ContinuousClock.now
+            try await player.enqueue(samples: samples, sampleRate: sampleRate)
+            playback.report()
+            audio.queueWaitSeconds += queued.duration(to: .now) / .seconds(1)
+        }
         for try await chunk in chunks {
             try Task.checkCancellation()
             guard !chunk.samples.isEmpty else { continue }
-            try audio.observe(chunk, buffering: !streaming)
-            if streaming {
-                let queued = ContinuousClock.now
-                try await player.enqueue(samples: chunk.samples, sampleRate: chunk.sampleRate)
-                playback.report()
-                audio.queueWaitSeconds += queued.duration(to: .now) / .seconds(1)
+            do {
+                try audio.observe(chunk, streaming: streaming)
+            } catch let error as SpeechNarrationError {
+                if case .audioLimitExceeded = error { try await deliver(leveler.finish()) }
+                throw error
             }
+            try await deliver(leveler.level(chunk.samples, sampleRate: chunk.sampleRate))
         }
         try Task.checkCancellation()
+        try await deliver(leveler.finish())
         return audio
     }
 

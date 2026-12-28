@@ -250,17 +250,35 @@ final class SpeechNarrationTests: XCTestCase {
 
     func testStreamingStartsPlaybackBeforeTheUtteranceFinishes() async throws {
         let firstChunk = expectation(description: "first chunk reaches player")
+        firstChunk.assertForOverFulfill = false
         let chunks = AsyncThrowingStream<MLXTTSAudioChunk, Error>.makeStream()
         let player = NarrationTestPlayer(onAttempt: { _ in firstChunk.fulfill() })
         let output = MLXSpeechOutput(
             runtime: StreamTestRuntime(chunks: chunks.stream),
             configuration: .preset(.ryan, style: nil), player: player)
-        chunks.continuation.yield(MLXTTSAudioChunk(samples: [0.2], sampleRate: 24_000))
+        let second = [Float](repeating: 0.2, count: 24_000)
+        for _ in 0..<3 {
+            chunks.continuation.yield(MLXTTSAudioChunk(samples: second, sampleRate: 24_000))
+        }
         let speaking = Task { try await output.narrate(narrator("Done."), streaming: true) }
         await fulfillment(of: [firstChunk], timeout: 3)
         chunks.continuation.finish()
         try await speaking.value
-        XCTAssertEqual(player.playedBuffers, [[0.2]])
+        XCTAssertEqual(Array(player.playedBuffers.joined()), second + second + second)
+    }
+
+    func testLaterParagraphsMatchTheLoudnessOfTheFirst() async throws {
+        for streaming in [false, true] {
+            let player = NarrationTestPlayer()
+            // Each paragraph the test runtime speaks is louder: 0.10, then 0.11.
+            let output = MLXSpeechOutput(
+                runtime: NarrationTestRuntime(sampleCount: 120_000, loudnessStep: 0.01),
+                configuration: .preset(.ryan, style: nil), player: player)
+            try await output.narrate(narrator("One.\n\nTwo."), streaming: streaming)
+            let spoken = player.playedBuffers.joined().filter { $0 != 0 }
+            XCTAssertEqual(spoken.count, 240_000)
+            XCTAssertTrue(spoken.allSatisfy { abs($0 - 0.1) < 0.0001 }, "streaming: \(streaming)")
+        }
     }
 
     func testInvalidSampleRateFailsBeforePlayback() async throws {
@@ -296,8 +314,10 @@ final class SpeechNarrationTests: XCTestCase {
         let output = MLXSpeechOutput(
             runtime: StreamTestRuntime(chunks: chunks.stream),
             configuration: .preset(.ryan, style: nil), player: player)
-        for _ in 0..<3 {
-            chunks.continuation.yield(MLXTTSAudioChunk(samples: [0.2], sampleRate: 24_000))
+        for _ in 0..<6 {
+            chunks.continuation.yield(
+                MLXTTSAudioChunk(
+                    samples: [Float](repeating: 0.2, count: 24_000), sampleRate: 24_000))
         }
         let speaking = Task {
             try await output.narrate(narrator("Still speaking."), streaming: true)
@@ -327,8 +347,8 @@ final class SpeechNarrationTests: XCTestCase {
                 })
             let texts = await runtime.texts
             XCTAssertEqual(texts, ["Runaway generation.", "Read this next."])
-            XCTAssertEqual(
-                player.playedBuffers.map(\.count), streaming ? [360_000, 360_000, 80] : [80])
+            XCTAssertEqual(player.playedBuffers.last?.count, 80)
+            XCTAssertEqual(player.playedBuffers.joined().count, streaming ? 720_080 : 80)
             XCTAssertEqual(skipped.withLock { $0 }, ["1: exceeded the 90-second audio limit"])
         }
     }
@@ -346,7 +366,7 @@ final class SpeechNarrationTests: XCTestCase {
             onSkipped: { index, reason in
                 skipped.withLock { $0.append("\(index): \(reason.rawValue)") }
             })
-        XCTAssertEqual(player.playedBuffers.map(\.count), [360_000, 360_000])
+        XCTAssertEqual(player.playedBuffers.joined().count, 720_000)
         XCTAssertFalse(player.stopped)
         XCTAssertEqual(skipped.withLock { $0 }, ["1: exceeded the 90-second audio limit"])
     }
@@ -367,16 +387,18 @@ private actor NarrationTestRuntime: MLXTTSRuntimeServing {
     let rate: Double
     let sampleCount: Int
     let oversizedAt: Int?
+    let loudnessStep: Float
     private nonisolated let oversizedCancelled = Mutex(false)
 
     init(
         emptyAt: Int? = nil, rate: Double = 24_000, sampleCount: Int = 2400,
-        oversizedAt: Int? = nil
+        oversizedAt: Int? = nil, loudnessStep: Float = 0.1
     ) {
         self.emptyAt = emptyAt
         self.rate = rate
         self.sampleCount = sampleCount
         self.oversizedAt = oversizedAt
+        self.loudnessStep = loudnessStep
     }
 
     func prepare() async throws {}
@@ -390,7 +412,7 @@ private actor NarrationTestRuntime: MLXTTSRuntimeServing {
         }
         texts.append(text)
         let empty = texts.count == emptyAt
-        let amplitude = Float(texts.count) / 10
+        let amplitude = 0.1 + Float(texts.count - 1) * loudnessStep
         let rate = rate
         let sampleCount = sampleCount
         if texts.count == oversizedAt {

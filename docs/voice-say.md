@@ -36,8 +36,8 @@ together and puts an exec wrapper on PATH. The app also includes a copy at
 
 ## Reading documents
 
-Text arguments are spoken as plain text, with audio playing as model chunks
-arrive. Files and stdin go through Markdown narration. `--file` (`-f`) accepts
+Text arguments are spoken as plain text, with audio playing while the rest is
+synthesized. Files and stdin go through Markdown narration. `--file` (`-f`) accepts
 UTF-8 text and Markdown, up to 4 MiB; PDF and Word extraction isn't supported.
 The path must name a regular file. Use `--file -` for piped input, and don't
 combine a file with text arguments.
@@ -92,8 +92,13 @@ diagnostics remain visible with `--quiet`.
 Buffered playback trims quiet edges conservatively, leaving about 220 ms
 between sentence groups and a full second between paragraphs. It preserves
 breaths and pauses inside a group. The first group must finish synthesizing
-before playback starts. `--stream` starts playing raw chunks sooner and skips
-that pause normalization.
+before playback starts. `--stream` starts once about three seconds of audio are
+ready and skips that pause normalization.
+
+Qwen3-TTS speaks more quietly as a segment goes on and starts the next one loud
+again. Voice evens this out before playback: it takes the loudness of the first
+few seconds and changes later audio by at most 4 dB to match. Narrator,
+heading, aside, and quote voices each keep their own loudness.
 
 The default temperature is 0.6, below the model's 0.9, to reduce changes in
 pitch and energy between utterances. `--temperature` adjusts the tradeoff with
