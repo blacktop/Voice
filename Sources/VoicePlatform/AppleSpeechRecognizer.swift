@@ -27,7 +27,7 @@ public enum AppleSpeechRecognizerError: LocalizedError, Sendable {
 /// Persistent, truly incremental on-device transcription through SpeechAnalyzer.
 public actor AppleSpeechRecognizer: SpeechRecognizing {
     private let requestedLocale: Locale
-    private let microphone = MicrophoneInput()
+    private let microphone: MicrophoneInput
     private var contextualStrings: [String] = []
     private var transcriber: DictationTranscriber?
     private var analyzer: SpeechAnalyzer?
@@ -37,8 +37,12 @@ public actor AppleSpeechRecognizer: SpeechRecognizing {
     private var outputContinuation: AsyncThrowingStream<TranscriptEvent, Error>.Continuation?
     private var sessionBuildTask: Task<Void, Error>?
 
-    public init(locale: Locale = Locale(identifier: "en-US")) {
+    public init(
+        locale: Locale = Locale(identifier: "en-US"),
+        prefersBuiltInMicrophone: @escaping @Sendable () -> Bool
+    ) {
         requestedLocale = locale
+        microphone = MicrophoneInput(prefersBuiltIn: prefersBuiltInMicrophone)
     }
 
     public func prepare(contextualStrings: [String]) async throws {

@@ -36,6 +36,16 @@ final class VoicePreferencesTests: XCTestCase {
         XCTAssertTrue(secondPreferences.compatibilityInsertionEnabled)
     }
 
+    func testTheMacsMicrophoneIsPreferredUntilTurnedOff() throws {
+        let fixture = try PreferenceFixture()
+        defer { fixture.cleanup() }
+        XCTAssertTrue(fixture.preferences.prefersBuiltInMicrophone)
+
+        fixture.preferences.setPrefersBuiltInMicrophone(false)
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: fixture.suiteName))
+        XCTAssertFalse(VoicePreferences(defaults: defaults).prefersBuiltInMicrophone)
+    }
+
     func testDictationBackendIdentifierIsAbsentByDefault() throws {
         let fixture = try PreferenceFixture()
         defer { fixture.cleanup() }

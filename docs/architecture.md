@@ -15,6 +15,19 @@ Voice is split into six targets so privacy-sensitive code has a visible seam:
   `VoicePlatform`.
 - `Voice` is the SwiftUI menu-bar app and privacy-boundary selector.
 
+## Which microphone
+
+Voice records from the macOS default input, with one exception that Settings can turn
+off: when that is a Bluetooth microphone, it uses the Mac's own. That one is ready 0.06
+seconds after the key is pressed, and the headphones stay in music mode. A laptop's
+microphone is disconnected while its lid is closed, and some Macs have none, so then
+the Bluetooth microphone is used after all. The choice is made each time the microphone
+is opened.
+
+`AudioDeviceSource` reads that microphone through Core Audio directly. An audio engine
+opens the default input before it can be given another device, which switches AirPods to
+headset mode, interrupts their music and can end the recording.
+
 ## Microphone changes during a dictation
 
 Core Audio stops an audio engine when its hardware changes format. AirPods cause

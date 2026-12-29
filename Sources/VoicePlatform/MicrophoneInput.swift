@@ -49,8 +49,12 @@ final class AnalyzerInputConversion: @unchecked Sendable {
 
 /// Feeds the microphone to the speech analyzer, for one capture at a time.
 final class MicrophoneInput: Sendable {
-    private let microphone = Microphone()
+    private let microphone: Microphone
     private let feed = Mutex<AnalyzerFeed?>(nil)
+
+    init(prefersBuiltIn: @escaping @Sendable () -> Bool) {
+        microphone = Microphone(prefersBuiltIn: prefersBuiltIn)
+    }
 
     /// Runs on the caller's actor up to the microphone, so a `stop()` that the caller
     /// makes later cannot overtake it.

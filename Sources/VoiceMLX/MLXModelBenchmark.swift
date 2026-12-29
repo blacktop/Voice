@@ -62,8 +62,8 @@ public actor MLXModelBenchmark {
     private var comparisonID: UUID?
     private var comparisonTask: Task<[MLXBenchmarkResult], Error>?
 
-    public init() {
-        capture = MLXAudioCapture()
+    public init(prefersBuiltInMicrophone: @escaping @Sendable () -> Bool) {
+        capture = MLXAudioCapture(prefersBuiltInMicrophone: prefersBuiltInMicrophone)
         modelProvider = {
             var models: [MLXSpeechModel] = []
             for model in MLXSpeechModel.allCases

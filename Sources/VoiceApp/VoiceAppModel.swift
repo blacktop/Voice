@@ -256,6 +256,14 @@ final class VoiceAppModel {
     var microphoneGranted = VoicePermissions.hasMicrophoneAccess
     var defaultAudioInputName = "System default input"
     var defaultAudioInputIsBluetooth = false
+    /// Whether that Bluetooth microphone is also the one that Voice records with.
+    var recordsWithBluetoothMicrophone = false
+    var prefersBuiltInMicrophone = true {
+        didSet {
+            preferences.setPrefersBuiltInMicrophone(prefersBuiltInMicrophone)
+            refreshDefaultAudioInput()
+        }
+    }
     /// Tells the user when to speak. Only a Bluetooth microphone keeps them waiting.
     @ObservationIgnored private let readySound = NSSound(named: "Pop")
     var accessibilityAccess = VoicePermissions.accessibilityAccess
@@ -314,7 +322,8 @@ final class VoiceAppModel {
         self?.lastInsertionDiagnostic = diagnostic
     }
     @ObservationIgnored
-    private lazy var mlxBenchmark = MLXModelBenchmark()
+    private lazy var mlxBenchmark = MLXModelBenchmark(
+        prefersBuiltInMicrophone: { [preferences] in preferences.prefersBuiltInMicrophone })
     private let preferences: VoicePreferences
     private let systemSpeechOutput: AppleSpeechOutput
     @ObservationIgnored
@@ -335,7 +344,8 @@ final class VoiceAppModel {
     private var activeSpeechCheckpoint: MLXSpeechCheckpoint?
     @ObservationIgnored
     private lazy var session = VoiceSession(
-        recognizer: AppleSpeechRecognizer(),
+        recognizer: AppleSpeechRecognizer(
+            prefersBuiltInMicrophone: { [preferences] in preferences.prefersBuiltInMicrophone }),
         cleaner: cleaner,
         injector: injector,
         speechOutput: ScheduledSpeechOutput(engine: speechRouter, scheduler: speechScheduler),
@@ -458,6 +468,7 @@ final class VoiceAppModel {
         // stored property the assignment does run didSet: the injector is
         // configured and the value is written back to preferences here.
         compatibilityInsertionEnabled = preferences.compatibilityInsertionEnabled
+        prefersBuiltInMicrophone = preferences.prefersBuiltInMicrophone
         manualSpeechVocabularyText = preferences.manualSpeechVocabulary
         contextualStrings = ManualSpeechVocabulary.terms(
             from: manualSpeechVocabularyText
@@ -587,9 +598,10 @@ final class VoiceAppModel {
     }
 
     var defaultAudioInputDetail: String {
-        defaultAudioInputIsBluetooth
+        guard defaultAudioInputIsBluetooth else { return defaultAudioInputName }
+        return recordsWithBluetoothMicrophone
             ? "\(defaultAudioInputName) · Bluetooth"
-            : defaultAudioInputName
+            : "\(defaultAudioInputName) · Voice uses the Mac's microphone"
     }
 
     var hotkeyDetectionDescription: String {
@@ -776,6 +788,9 @@ final class VoiceAppModel {
         let input = DefaultAudioInput.current()
         defaultAudioInputName = input?.name ?? "No system input device"
         defaultAudioInputIsBluetooth = input?.isBluetooth ?? false
+        recordsWithBluetoothMicrophone =
+            defaultAudioInputIsBluetooth
+            && !(prefersBuiltInMicrophone && BuiltInMicrophone.standIn() != nil)
     }
 
     func chooseProject() {
@@ -1628,6 +1643,9 @@ final class VoiceAppModel {
         if let model = backend.mlxModel {
             candidate = MLXSpeechRecognizer(
                 model: model,
+                prefersBuiltInMicrophone: { [preferences] in
+                    preferences.prefersBuiltInMicrophone
+                },
                 onPreparation: { [weak self] stage in
                     Task { @MainActor [weak self] in
                         self?.applyMLXPreparation(
@@ -1647,7 +1665,10 @@ final class VoiceAppModel {
                 }
             )
         } else {
-            candidate = AppleSpeechRecognizer()
+            candidate = AppleSpeechRecognizer(
+                prefersBuiltInMicrophone: { [preferences] in
+                    preferences.prefersBuiltInMicrophone
+                })
         }
         preparingDictationCandidate = candidate
 
@@ -2007,9 +2028,13 @@ final class VoiceAppModel {
         let startsListening =
             presentation.phase == .listening && self.presentation.phase != .listening
         self.presentation = presentation
-        if startsListening, defaultAudioInputIsBluetooth {
-            readySound?.stop()
-            readySound?.play()
+        if startsListening {
+            // The lid can have been opened or closed since the last time.
+            refreshDefaultAudioInput()
+            if recordsWithBluetoothMicrophone {
+                readySound?.stop()
+                readySound?.play()
+            }
         }
         if presentation.phase == .idle || presentation.phase == .failed {
             scheduleMLXIdleUnload()

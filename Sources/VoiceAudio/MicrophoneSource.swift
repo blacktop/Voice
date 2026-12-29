@@ -16,13 +16,23 @@ protocol MicrophoneSource: AnyObject {
     func close()
 }
 
-/// Has an engine only from `open` to `close`. An engine keeps AirPods in headset mode while it
-/// exists, and destroying it ends that mode at once, also for an engine made after it.
-final class AudioEngineSource: MicrophoneSource {
-    private struct NoInputError: LocalizedError {
-        let errorDescription: String? = "The input device offers no audio."
-    }
+struct NoInputError: LocalizedError {
+    let errorDescription: String? = "The input device offers no audio."
+}
 
+extension MicrophoneSource {
+    /// Without permission, macOS delivers silence and no error.
+    func checkPermission() throws {
+        guard AVAudioApplication.shared.recordPermission != .denied else {
+            throw MicrophoneError.notAllowed
+        }
+    }
+}
+
+/// Records from the default input. Has an engine only from `open` to `close`. An engine keeps
+/// AirPods in headset mode while it exists, and destroying it ends that mode at once, also for
+/// an engine made after it.
+final class AudioEngineSource: MicrophoneSource {
     private var engine: AVAudioEngine?
     private var observer: (any NSObjectProtocol)?
     private var hasTap = false
@@ -35,9 +45,7 @@ final class AudioEngineSource: MicrophoneSource {
         onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
         onChange: @escaping @Sendable () -> Void
     ) throws {
-        guard AVAudioApplication.shared.recordPermission != .denied else {
-            throw MicrophoneError.notAllowed
-        }
+        try checkPermission()
         let engine = AVAudioEngine()
         // Without an input device, using the input raises an exception, which ends the app.
         let format = engine.inputNode.inputFormat(forBus: 0)

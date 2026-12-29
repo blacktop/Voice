@@ -27,8 +27,12 @@ protocol MLXAudioCapturing: Sendable {
 /// Captures raw microphone buffers only in memory and converts them to the
 /// 16 kHz mono Float32 representation expected by the selected ASR model.
 final class MLXAudioCapture: MLXAudioCapturing {
-    private let microphone = Microphone()
+    private let microphone: Microphone
     private let recording = Mutex<MLXAudioRecording?>(nil)
+
+    init(prefersBuiltInMicrophone: @escaping @Sendable () -> Bool) {
+        microphone = Microphone(prefersBuiltIn: prefersBuiltInMicrophone)
+    }
 
     nonisolated(nonsending) func start(
         onFailure: @escaping @Sendable (Error) -> Void

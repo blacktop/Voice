@@ -2,6 +2,7 @@ import CoreAudio
 import Darwin
 import Foundation
 import Synchronization
+import VoiceAudio
 
 /// Pauses the `say` commands that other programs run by themselves while the
 /// microphone is open. They continue where they stopped, because only the
@@ -90,8 +91,11 @@ public final class DirectSpeechHold: Sendable {
     /// Voice or voice-say started and will stop themselves.
     static func speakingCommands() -> [pid_t] {
         audioProcesses().compactMap { process in
-            guard value(of: kAudioProcessPropertyIsRunningOutput, in: process, UInt32(0)) == 1,
-                let command = value(of: kAudioProcessPropertyPID, in: process, pid_t(0)),
+            guard
+                AudioProperty.value(
+                    of: kAudioProcessPropertyIsRunningOutput, in: process, UInt32(0)) == 1,
+                let command = AudioProperty.value(
+                    of: kAudioProcessPropertyPID, in: process, pid_t(0)),
                 path(of: command) == "/usr/bin/say",
                 let info = info(about: command), info.pbi_uid == getuid()
             else { return nil }
@@ -104,7 +108,7 @@ public final class DirectSpeechHold: Sendable {
     }
 
     private static func audioProcesses() -> [AudioObjectID] {
-        var address = globalAddress(kAudioHardwarePropertyProcessObjectList)
+        var address = AudioProperty.address(kAudioHardwarePropertyProcessObjectList)
         let system = AudioObjectID(kAudioObjectSystemObject)
         var size: UInt32 = 0
         guard AudioObjectGetPropertyDataSize(system, &address, 0, nil, &size) == noErr else {
@@ -115,24 +119,6 @@ public final class DirectSpeechHold: Sendable {
         guard AudioObjectGetPropertyData(system, &address, 0, nil, &size, &processes) == noErr
         else { return [] }
         return Array(processes.prefix(Int(size) / MemoryLayout<AudioObjectID>.stride))
-    }
-
-    private static func value<T: BitwiseCopyable>(
-        of selector: AudioObjectPropertySelector, in process: AudioObjectID, _ initial: T
-    ) -> T? {
-        var address = globalAddress(selector)
-        var value = initial
-        var size = UInt32(MemoryLayout<T>.size)
-        let status = AudioObjectGetPropertyData(process, &address, 0, nil, &size, &value)
-        return status == noErr ? value : nil
-    }
-
-    private static func globalAddress(
-        _ selector: AudioObjectPropertySelector
-    ) -> AudioObjectPropertyAddress {
-        AudioObjectPropertyAddress(
-            mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain)
     }
 
     private static func path(of process: pid_t) -> String? {

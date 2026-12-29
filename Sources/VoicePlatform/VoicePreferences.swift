@@ -26,6 +26,8 @@ public struct VoicePreferences: @unchecked Sendable {
             "io.blacktop.Voice.preferences.acpSessionConfigurationSelections"
         static let compatibilityInsertionEnabled =
             "io.blacktop.Voice.preferences.compatibilityInsertionEnabled"
+        static let prefersBuiltInMicrophone =
+            "io.blacktop.Voice.preferences.prefersBuiltInMicrophone"
         static let manualSpeechVocabulary =
             "io.blacktop.Voice.preferences.manualSpeechVocabulary"
         static let skipSilentShortMLXAudio =
@@ -61,6 +63,16 @@ public struct VoicePreferences: @unchecked Sendable {
     /// Records an explicit compatibility-insertion choice, in either direction.
     public func setCompatibilityInsertionEnabled(_ enabled: Bool) {
         defaults.set(enabled, forKey: Key.compatibilityInsertionEnabled)
+    }
+
+    /// Whether to record with the Mac's own microphone in place of a Bluetooth
+    /// one. Defaults to on.
+    public var prefersBuiltInMicrophone: Bool {
+        defaults.object(forKey: Key.prefersBuiltInMicrophone) as? Bool ?? true
+    }
+
+    public func setPrefersBuiltInMicrophone(_ enabled: Bool) {
+        defaults.set(enabled, forKey: Key.prefersBuiltInMicrophone)
     }
 
     public var manualSpeechVocabulary: String {

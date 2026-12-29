@@ -42,12 +42,13 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
 
     public init(
         model: MLXSpeechModel,
+        prefersBuiltInMicrophone: @escaping @Sendable () -> Bool,
         onPreparation: @escaping PreparationHandler = { _ in },
         shouldSkipSilentShortAudio: @escaping @Sendable () -> Bool = { false },
         onMetrics: @escaping MetricsHandler = { _ in }
     ) {
         self.model = model
-        capture = MLXAudioCapture()
+        capture = MLXAudioCapture(prefersBuiltInMicrophone: prefersBuiltInMicrophone)
         decoder = NativeMLXSpeechDecoder(
             model: model,
             onPreparation: onPreparation

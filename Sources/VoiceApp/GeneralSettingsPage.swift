@@ -64,10 +64,10 @@ struct GeneralSettingsPage: View {
                 LabeledContent("System audio input") {
                     Text(model.defaultAudioInputDetail)
                         .foregroundStyle(
-                            model.defaultAudioInputIsBluetooth ? .orange : .secondary
+                            model.recordsWithBluetoothMicrophone ? .orange : .secondary
                         )
                 }
-                if model.defaultAudioInputIsBluetooth {
+                if model.recordsWithBluetoothMicrophone {
                     Label(
                         "Bluetooth microphone audio can take longer to become ready or change "
                             + "quality when the headset switches profiles. Voice waits for real "
@@ -79,8 +79,16 @@ struct GeneralSettingsPage: View {
                     .font(.caption)
                     .foregroundStyle(.orange)
                 }
+                Toggle(
+                    "Use the Mac's microphone instead of a Bluetooth one",
+                    isOn: $model.prefersBuiltInMicrophone
+                )
                 VoiceSupportingText(
-                    "Voice follows the macOS default input and never changes it automatically."
+                    "On by default. With headphones such as AirPods, you can speak at once "
+                        + "and music keeps playing normally. Voice still uses the Bluetooth "
+                        + "microphone when the Mac's lid is closed or it has no microphone. "
+                        + "Otherwise Voice follows the macOS default input, and it never "
+                        + "changes that setting."
                 )
             }
 

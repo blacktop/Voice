@@ -12,21 +12,23 @@ public struct DefaultAudioInputDescription: Equatable, Sendable {
 }
 
 /// Read-only reporting for the system-selected input. Voice deliberately does
-/// not switch the default device or maintain a competing microphone preference.
+/// not switch the default device.
 public enum DefaultAudioInput {
     public static func current() -> DefaultAudioInputDescription? {
-        guard let deviceID = defaultInputDeviceID() else { return nil }
-        let name =
-            stringProperty(
-                objectID: deviceID,
-                selector: kAudioObjectPropertyName
-            ) ?? "System default input"
-        let transport = uint32Property(
-            objectID: deviceID,
-            selector: kAudioDevicePropertyTransportType
-        )
+        guard
+            let device = AudioProperty.value(
+                of: kAudioHardwarePropertyDefaultInputDevice,
+                in: AudioObjectID(kAudioObjectSystemObject), AudioDeviceID(kAudioObjectUnknown)),
+            device != kAudioObjectUnknown
+        else { return nil }
+        // kAudioObjectPropertyName is returned +1: "The caller is responsible
+        // for releasing the returned CFObject" (AudioHardware.h).
+        let name = AudioProperty.value(
+            of: kAudioObjectPropertyName, in: device, nil as Unmanaged<CFString>?)
+        let transport = AudioProperty.value(
+            of: kAudioDevicePropertyTransportType, in: device, UInt32(0))
         return DefaultAudioInputDescription(
-            name: name,
+            name: name.flatMap { $0?.takeRetainedValue() as String? } ?? "System default input",
             isBluetooth: transport.map(isBluetoothTransport) ?? false
         )
     }
@@ -41,11 +43,7 @@ public enum DefaultAudioInput {
     /// reactivated, so unplugging a headset while Settings is open leaves a
     /// stale device name and a stale Bluetooth warning on screen.
     public static func observeChanges(_ onChange: @escaping @Sendable () -> Void) {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
+        var address = AudioProperty.address(kAudioHardwarePropertyDefaultInputDevice)
         _ = AudioObjectAddPropertyListenerBlock(
             AudioObjectID(kAudioObjectSystemObject),
             &address,
@@ -53,84 +51,5 @@ public enum DefaultAudioInput {
         ) { _, _ in
             onChange()
         }
-    }
-
-    private static func defaultInputDeviceID() -> AudioDeviceID? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultInputDevice,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var deviceID = AudioDeviceID(kAudioObjectUnknown)
-        var size = UInt32(MemoryLayout.size(ofValue: deviceID))
-        guard
-            AudioObjectGetPropertyData(
-                AudioObjectID(kAudioObjectSystemObject),
-                &address,
-                0,
-                nil,
-                &size,
-                &deviceID
-            ) == noErr,
-            deviceID != kAudioObjectUnknown
-        else {
-            return nil
-        }
-        return deviceID
-    }
-
-    private static func uint32Property(
-        objectID: AudioObjectID,
-        selector: AudioObjectPropertySelector
-    ) -> UInt32? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value: UInt32 = 0
-        var size = UInt32(MemoryLayout.size(ofValue: value))
-        guard
-            AudioObjectGetPropertyData(
-                objectID,
-                &address,
-                0,
-                nil,
-                &size,
-                &value
-            ) == noErr
-        else {
-            return nil
-        }
-        return value
-    }
-
-    private static func stringProperty(
-        objectID: AudioObjectID,
-        selector: AudioObjectPropertySelector
-    ) -> String? {
-        var address = AudioObjectPropertyAddress(
-            mSelector: selector,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        var value: Unmanaged<CFString>?
-        var size = UInt32(MemoryLayout.size(ofValue: value))
-        guard
-            AudioObjectGetPropertyData(
-                objectID,
-                &address,
-                0,
-                nil,
-                &size,
-                &value
-            ) == noErr
-        else {
-            return nil
-        }
-        // kAudioObjectPropertyName is returned +1: "The caller is responsible
-        // for releasing the returned CFObject" (AudioHardware.h).
-        guard let value else { return nil }
-        return value.takeRetainedValue() as String
     }
 }

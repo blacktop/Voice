@@ -81,8 +81,15 @@ public actor Microphone {
         queue.asUnownedSerialExecutor()
     }
 
-    public init() {
-        self.init(makeSource: { AudioEngineSource() })
+    /// - Parameter prefersBuiltIn: whether to record with the Mac's own microphone when the
+    ///   default input is a Bluetooth one. Asked each time the microphone is opened.
+    public init(prefersBuiltIn: @escaping @Sendable () -> Bool) {
+        self.init(makeSource: {
+            if prefersBuiltIn(), let device = BuiltInMicrophone.standIn() {
+                return AudioDeviceSource(device: device)
+            }
+            return AudioEngineSource()
+        })
     }
 
     /// - Parameters:
