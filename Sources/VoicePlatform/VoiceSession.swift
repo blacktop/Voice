@@ -23,6 +23,12 @@ public actor VoiceSession {
         let cleanupSource: CleanedPrompt.Source
     }
 
+    private struct HotkeyPress {
+        let eventID: UInt64
+        let mode: CleanupMode
+        let planning: Bool
+    }
+
     private enum Destination {
         case focusedTarget(InputTarget)
         case planning
@@ -43,7 +49,9 @@ public actor VoiceSession {
     private var insertionTask: Task<Void, Error>?
     private var destination: Destination?
     private var mode: CleanupMode = .conservative
-    private var phase: VoiceSessionPhase = .idle
+    private var phase: VoiceSessionPhase = .idle {
+        didSet { if phase == .idle { startWaitingPress() } }
+    }
     private var contextualStrings: [String] = []
     private var transport: (any AgentTransport)?
     private var connectingTransport: (any AgentTransport)?
@@ -63,6 +71,9 @@ public actor VoiceSession {
     private var recognizerReplacementID: UUID?
     private var recognizerReplacementCommitted = false
     private var hotkeyHeld = false
+    /// A press that came while Voice was busy, such as right after a release. It starts a
+    /// turn as soon as Voice is idle, if the key is still held.
+    private var waitingPress: HotkeyPress?
     /// The turn whose microphone is opening, until its hotkey is released.
     private var openingCaptureID: UUID?
     /// The recording that has the microphone, from the start of a turn until its
@@ -159,7 +170,8 @@ public actor VoiceSession {
         // and release-during-preparing relies on interleaving at suspension
         // points.
         Task {
-            await self.processHotkeyPress(eventID: eventID, mode: mode, planning: planning)
+            await self.processHotkeyPress(
+                HotkeyPress(eventID: eventID, mode: mode, planning: planning))
         }
     }
 
@@ -175,24 +187,37 @@ public actor VoiceSession {
         Task { await self.endCapture() }
     }
 
-    private func processHotkeyPress(eventID: UInt64, mode: CleanupMode, planning: Bool) async {
+    private func processHotkeyPress(_ press: HotkeyPress) async {
         if phase == .speaking {
             activeCaptureID = nil
             // Talking back to the agent means its answer has been heard enough.
-            if planning { unheardAnswer = nil }
+            if press.planning { unheardAnswer = nil }
             await speechOutput.stopImmediately()
             if phase == .speaking {
                 reset(message: "Speech interrupted", connected: transport != nil)
             }
             // Stopping takes a moment. If the key is no longer held, recording
             // now would go on with nothing to end it.
-            guard hotkeyHeld, lastHotkeyEventID == eventID else { return }
+            guard isHeld(press) else { return }
         }
-        if planning {
-            await beginPlanningTurn(mode: mode)
+        guard phase == .idle else {
+            waitingPress = press
+            return
+        }
+        if press.planning {
+            await beginPlanningTurn(mode: press.mode)
         } else {
-            await beginDictation(mode: mode)
+            await beginDictation(mode: press.mode)
         }
+    }
+
+    private func startWaitingPress() {
+        guard let press = waitingPress.take(), isHeld(press) else { return }
+        Task { await self.processHotkeyPress(press) }
+    }
+
+    private func isHeld(_ press: HotkeyPress) -> Bool {
+        hotkeyHeld && lastHotkeyEventID == press.eventID
     }
 
     /// Builds the recognition session ahead of first use so the first hotkey
@@ -603,6 +628,11 @@ public actor VoiceSession {
             guard !transcript.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
                 throw interruption ?? VoiceCoreError.emptyTranscript
             }
+            // An agent would act on half an instruction.
+            guard interruption == nil || !isPlanningDestination else {
+                throw VoiceCoreError.unavailable(
+                    "Listening stopped early, so nothing was sent to the agent. Say it again.")
+            }
 
             phase = .cleaning
             publish(
@@ -818,12 +848,16 @@ public actor VoiceSession {
         Self.logger.error("listening ended early: \(error.localizedDescription, privacy: .public)")
         // The overlay must stop saying "Listening", but the turn waits for the
         // release: text typed while the hotkey is held could trigger shortcuts.
+        let advice =
+            isPlanningDestination
+            ? "Release the hotkey and say it again."
+            : "Release the hotkey to use what was heard."
         publish(
             .init(
                 phase: .finalizing,
                 message: assembler.transcript.text.isEmpty
                     ? error.localizedDescription
-                    : "Listening stopped early. Release the hotkey to use what was heard.",
+                    : "Listening stopped early. \(advice)",
                 isConnectedPlanning: isPlanningDestination
             )
         )

@@ -176,7 +176,7 @@ struct StatusOverlayView: View {
     }
 
     private var detail: String {
-        if presentation.phase == .planning || presentation.phase == .speaking,
+        if [.planning, .speaking, .failed].contains(presentation.phase),
             !presentation.message.isEmpty
         {
             return presentation.message

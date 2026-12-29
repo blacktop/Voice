@@ -58,6 +58,11 @@ recorded. An open microphone hands over its last buffer as it closes, so that th
 end of the last word is kept. That buffer can reach past the release by the time
 closing takes: at most 20 ms in 48 closes logged on 2026-12-29.
 
+A press that comes while Voice is still busy with the turn before starts a new one as
+soon as that is over, if the key is still held. When the microphone is lost in the
+middle of a turn, a dictation inserts what was heard, but a planning prompt is not sent:
+the agent would act on half an instruction.
+
 Every input channel counts equally, so a voice on any input of an audio interface
 is heard.
 

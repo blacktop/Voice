@@ -340,6 +340,52 @@ final class VoiceSessionTests: XCTestCase {
         }
     }
 
+    func testAPressRightAfterAReleaseStartsOnceTheMicrophoneHasClosed() async throws {
+        for isStillHeld in [true, false] {
+            let recognizer = OpeningRecognizer(honorsCancellation: true)
+            let phases = AsyncStream<VoiceSessionPhase>.makeStream()
+            let session = makeSession(
+                recognizer: recognizer, injector: TypingTargetInjector(duration: .zero),
+                onPresentation: { phases.continuation.yield($0.phase) })
+            await session.handleHotkeyPress(eventID: 1, mode: .conservative, planning: false)
+            await recognizer.opening.wait()
+            await session.handleHotkeyRelease(eventID: 2)
+            await recognizer.cancelled.wait()
+
+            await session.handleHotkeyPress(eventID: 3, mode: .conservative, planning: false)
+            if !isStillHeld { await session.handleHotkeyRelease(eventID: 4) }
+            await recognizer.deliverAudio.open()
+
+            if isStillHeld {
+                let started = await phases.stream.first { $0 == .listening }
+                XCTAssertNotNil(started)
+            } else {
+                _ = await phases.stream.first { $0 == .idle }
+                try await Task.sleep(for: .milliseconds(200))
+            }
+            let recordings = await recognizer.startCount
+            XCTAssertEqual(recordings, isStillHeld ? 2 : 1)
+        }
+    }
+
+    func testAPressWhileTextIsBeingTypedStartsAfterwards() async throws {
+        let injector = TypingTargetInjector(duration: .milliseconds(100))
+        let phases = AsyncStream<VoiceSessionPhase>.makeStream()
+        let session = makeSession(
+            injector: injector, onPresentation: { phases.continuation.yield($0.phase) })
+        await session.handleHotkeyPress(eventID: 1, mode: .conservative, planning: false)
+        _ = await phases.stream.first { $0 == .listening }
+        await session.handleHotkeyRelease(eventID: 2)
+        await injector.typingStarted.wait()
+
+        await session.handleHotkeyPress(eventID: 3, mode: .conservative, planning: false)
+
+        let started = await phases.stream.drop { $0 != .inserting }.first { $0 == .listening }
+        XCTAssertNotNil(started)
+        let inserted = await injector.inserted
+        XCTAssertEqual(inserted, "Unused.", "the first dictation must finish first")
+    }
+
     func testIdleRecognizerCanBeUnloadedAndPreparedAgain() async {
         let recognizer = TestSpeechRecognizer(text: "ready again")
         let session = makeSession(recognizer: recognizer)
@@ -654,6 +700,24 @@ final class VoiceSessionTests: XCTestCase {
         XCTAssertEqual(inserted, "Keep these words.")
     }
 
+    func testAPromptCutOffByALostMicrophoneIsNotSent() async throws {
+        let transport = TestAgentTransport(response: "Unused")
+        let presentations = AsyncStream<VoicePresentation>.makeStream()
+        let session = makeSession(
+            recognizer: InterruptedRecognizer(text: "delete the branch, but only if"),
+            onPresentation: { presentations.continuation.yield($0) })
+        try await session.connectPlanning(transport: transport, configuration: configuration)
+        await session.beginPlanningTurn()
+        _ = await presentations.stream.first { $0.message.contains("say it again") }
+
+        await session.endCapture()
+
+        let failure = await presentations.stream.first { $0.phase == .failed }
+        XCTAssertEqual(failure?.message.contains("nothing was sent"), true)
+        let prompts = await transport.prompts
+        XCTAssertEqual(prompts, [])
+    }
+
     func testLosingTheMicrophoneBeforeAnyWordsReportsWhy() async throws {
         let presentations = AsyncStream<VoicePresentation>.makeStream()
         let session = makeSession(
@@ -931,12 +995,15 @@ private actor OpeningRecognizer: SpeechRecognizing {
     nonisolated let deliverAudio = AsyncGate()
     private let honorsCancellation: Bool
     private var isCancelled = false
+    private(set) var startCount = 0
 
     init(honorsCancellation: Bool) { self.honorsCancellation = honorsCancellation }
 
     func prepare(contextualStrings _: [String]) {}
 
     func start() async throws -> AsyncThrowingStream<TranscriptEvent, Error> {
+        startCount += 1
+        isCancelled = false
         await opening.open()
         await deliverAudio.wait()
         if isCancelled, honorsCancellation { throw CancellationError() }
