@@ -10,9 +10,11 @@ final class MicrophoneGate: Sendable {
     private struct Source {
         let attempt: Int
         let onBuffer: Microphone.BufferHandler
-        /// Called with the first buffer only.
+        /// Called once, when the microphone hears something.
         var onAudio: (@Sendable () -> Void)?
         var isOpening = true
+        /// How many seconds of audio it has delivered.
+        var delivered = 0.0
     }
 
     private struct State {
@@ -21,6 +23,11 @@ final class MicrophoneGate: Sendable {
         var isStopping = false
         var lastBuffer = SuspendingClock.now
     }
+
+    /// AirPods start with up to 50 ms left over from the dictation before. It fades by about
+    /// 12 dB every 10 ms, and silence follows until the link is up. In five dictations on
+    /// 2026-12-29 the leftover was below -150 dB after this many seconds.
+    private static let leftover = 0.15
 
     private let state = Mutex(State())
 
@@ -42,13 +49,20 @@ final class MicrophoneGate: Sendable {
 
     func hasOpened() { state.withLock { $0.source?.isOpening = false } }
 
-    func deliver(_ buffer: AVAudioPCMBuffer, from attempt: Int) {
+    /// - Parameter needsLink: whether the source delivers audio before the microphone does.
+    func deliver(_ buffer: AVAudioPCMBuffer, from attempt: Int, needsLink: Bool) {
         state.withLock { state in
-            guard state.source?.attempt == attempt, buffer.frameLength > 0 else { return }
+            guard var source = state.source, source.attempt == attempt, buffer.frameLength > 0
+            else { return }
+            let audio = buffer.mixedToMono()
             state.lastBuffer = .now
-            state.source?.onAudio?()
-            state.source?.onAudio = nil
-            state.source?.onBuffer(buffer.mixedToMono())
+            source.delivered += Double(audio.frameLength) / audio.format.sampleRate
+            if !needsLink || source.delivered > Self.leftover && audio.endsWithSound {
+                source.onAudio?()
+                source.onAudio = nil
+            }
+            state.source = source
+            source.onBuffer(audio)
         }
     }
 
@@ -68,6 +82,15 @@ final class MicrophoneGate: Sendable {
 }
 
 extension AVAudioPCMBuffer {
+    /// Whether the last 10 ms of a mono buffer are louder than -100 dB. The noise of live
+    /// AirPods is at about -50 dB, and one step of 16-bit audio is at -90 dB.
+    fileprivate var endsWithSound: Bool {
+        guard let samples = floatChannelData?.pointee else { return true }
+        return UnsafeBufferPointer(start: samples, count: Int(frameLength))
+            .suffix(Int(format.sampleRate / 100))
+            .contains { abs($0) > 0.000_01 }
+    }
+
     /// The average of all channels. `AVAudioConverter` cannot do this for more than two:
     /// it turns the inputs of an audio interface into silence.
     public func mixedToMono() -> AVAudioPCMBuffer {

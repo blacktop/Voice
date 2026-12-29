@@ -1,7 +1,7 @@
 import CoreAudio
 import XCTest
 
-@testable import VoicePlatform
+@testable import VoiceAudio
 
 final class DefaultAudioInputTests: XCTestCase {
     func testClassifiesBluetoothTransportsWithoutTreatingBuiltInAsBluetooth() {

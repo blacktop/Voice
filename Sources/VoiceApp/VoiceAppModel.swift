@@ -2,6 +2,7 @@ import AppKit
 import Foundation
 import Observation
 import UniformTypeIdentifiers
+import VoiceAudio
 import VoiceCore
 import VoiceMLX
 import VoiceNotifications
@@ -255,6 +256,8 @@ final class VoiceAppModel {
     var microphoneGranted = VoicePermissions.hasMicrophoneAccess
     var defaultAudioInputName = "System default input"
     var defaultAudioInputIsBluetooth = false
+    /// Tells the user when to speak. Only a Bluetooth microphone keeps them waiting.
+    @ObservationIgnored private let readySound = NSSound(named: "Pop")
     var accessibilityAccess = VoicePermissions.accessibilityAccess
     var inputMonitoringGranted = VoicePermissions.hasInputMonitoringAccess
     let launchAtLogin = LaunchAtLogin()
@@ -2001,7 +2004,13 @@ final class VoiceAppModel {
             guard presentation.revision > lastPresentationRevision else { return }
             lastPresentationRevision = presentation.revision
         }
+        let startsListening =
+            presentation.phase == .listening && self.presentation.phase != .listening
         self.presentation = presentation
+        if startsListening, defaultAudioInputIsBluetooth {
+            readySound?.stop()
+            readySound?.play()
+        }
         if presentation.phase == .idle || presentation.phase == .failed {
             scheduleMLXIdleUnload()
         } else {

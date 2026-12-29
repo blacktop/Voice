@@ -45,6 +45,7 @@ public actor Microphone {
         let onBuffer: BufferHandler
         let onFailure: FailureHandler
         let ready: AsyncThrowingStream<Void, any Error>.Continuation
+        let start = SuspendingClock.now
         var isReady = false
         var source: (any MicrophoneSource)?
         /// When the capture fails unless audio arrives; nil while audio is arriving.
@@ -99,8 +100,9 @@ public actor Microphone {
         self.retryInterval = retryInterval
     }
 
-    /// Opens the microphone and returns once it delivers audio. An engine that started
-    /// proves little: a Bluetooth input can report success and stay silent.
+    /// Opens the microphone and returns once it hears something. An engine that started
+    /// proves little: a Bluetooth input can deliver nothing, or something else until its
+    /// link is up. One that is silent for `audioTimeout` is muted, and also counts.
     ///
     /// - Parameters:
     ///   - onBuffer: receives the audio in mono, one buffer at a time. The sample rate can
@@ -157,9 +159,12 @@ public actor Microphone {
                 onAudio: report { $0.heardAudio(attempt: attempt) })
         else { return }
         let source = makeSource()
+        let needsLink = source.needsLink
         do {
             try source.open(
-                onBuffer: { [gate] in gate.deliver($0, from: attempt) },
+                onBuffer: { [gate] in
+                    gate.deliver($0, from: attempt, needsLink: needsLink)
+                },
                 onChange: report { $0.sourceChanged(attempt: attempt) })
             capture.source = source
             gate.hasOpened()
@@ -183,13 +188,17 @@ public actor Microphone {
     }
 
     private func heardAudio(attempt: Int) {
-        guard attempt == self.attempt, let capture, capture.source != nil else { return }
+        guard attempt == self.attempt, let capture, capture.source != nil,
+            capture.deadline != nil
+        else { return }
         capture.deadline = nil
         guard !capture.isReady else {
             let gap = capture.lastHeard.duration(to: gate.lastBuffer)
             Self.logger.notice("audio is back after \(gap, privacy: .public)")
             return
         }
+        let wait = capture.start.duration(to: .now)
+        Self.logger.notice("the microphone was ready after \(wait, privacy: .public)")
         capture.isReady = true
         capture.ready.yield()
         capture.ready.finish()
@@ -202,11 +211,15 @@ public actor Microphone {
             to: capture.deadline ?? gate.lastBuffer + audioTimeout)
         if left > .zero {
             run(after: left) { $0.checkAudio(attempt: attempt) }
-        } else if capture.deadline != nil {
-            fail(capture.isReady ? .lost : .unavailable)
-        } else {
+        } else if capture.deadline == nil {
             Self.logger.notice("the microphone went silent; opening it again")
             open()
+        } else if capture.source != nil, gate.lastBuffer > capture.lastHeard {
+            Self.logger.notice("the microphone delivers only silence")
+            heardAudio(attempt: attempt)
+            checkAudio(attempt: attempt)
+        } else {
+            fail(capture.isReady ? .lost : .unavailable)
         }
     }
 

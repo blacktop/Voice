@@ -71,7 +71,8 @@ struct GeneralSettingsPage: View {
                     Label(
                         "Bluetooth microphone audio can take longer to become ready or change "
                             + "quality when the headset switches profiles. Voice waits for real "
-                            + "audio before showing Listening; choose another input in System "
+                            + "audio before it shows Listening and plays a short sound; "
+                            + "start speaking then. Choose another input in System "
                             + "Settings if capture remains unreliable.",
                         systemImage: "exclamationmark.triangle.fill"
                     )

@@ -33,6 +33,13 @@ ending a dictation:
 A microphone that goes silent for two seconds is opened again too. The dictation
 fails when two more seconds bring no audio, and it keeps what was heard before.
 
+An engine delivers audio before the AirPods do: up to 50 ms left over from the
+dictation before, and then silence. Their own audio came 0.6 seconds after the key was
+pressed, or 1.1 seconds when the last dictation had just ended. So with a Bluetooth
+microphone Voice ignores the first 150 ms and then waits for sound above -100 dB before
+it shows "Listening" and plays a short sound. The sound goes through the same link, so
+it cannot be heard any earlier. A muted microphone counts as ready after two seconds.
+
 When the key is released while the microphone is still opening, nothing is
 recorded. An open microphone hands over its last buffer as it closes, so that the
 end of the last word is kept. That buffer can reach past the release by the time

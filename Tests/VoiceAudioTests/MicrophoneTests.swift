@@ -22,6 +22,61 @@ final class MicrophoneTests: XCTestCase {
         microphone.stop()
     }
 
+    /// Peak levels in dB of every 10 ms from AirPods, logged on 2026-12-29. What is said
+    /// before their link is up is lost.
+    func testAirPodsAreReadyOnceTheirLinkIsUp() async throws {
+        let silence = [Double](repeating: -.infinity, count: 40)
+        let live = [-127, -72, -61, -46, -46, -47, -45, -48, -48, -47.0]
+        let leftover = [
+            -8, -10, -11, -15, -22, -44, -49, -67, -79, -88, -105, -111, -128, -135, -152, -159,
+            -175, -184, -199, -210, -223, -236, -248, -262, -272, -288, -297, -314, -322, -341.0,
+        ]
+        for (name, before) in [("first", silence), ("again", leftover), ("in use", [])] {
+            for windows in [1, 2, 10] {
+                let hardware = FakeHardware()
+                hardware.needsLink = true
+                let heard = Heard()
+                let microphone = hardware.microphone()
+                let start = Task { try await heard.start(microphone) }
+                try await hardware.waitForSources(1)
+
+                hardware.latest.deliver(levels: before, windowsPerBuffer: windows)
+                await microphone.settle()
+                try await Task.sleep(for: .milliseconds(20))
+                XCTAssertFalse(heard.hasStarted, "\(name), \(windows)")
+
+                hardware.latest.deliver(levels: live + live, windowsPerBuffer: windows)
+                try await start.value
+                XCTAssertEqual(heard.rates.count, (before.count + 20) / windows)
+                microphone.stop()
+            }
+        }
+    }
+
+    func testAMutedMicrophoneStartsAndSurvivesAHardwareChange() async throws {
+        let hardware = FakeHardware(speaksOnOpen: true)
+        hardware.needsLink = true
+        let heard = Heard()
+        let microphone = hardware.microphone(audioTimeout: .milliseconds(200))
+        let start = Task { try await heard.start(microphone) }
+
+        for sources in 1...2 {
+            try await hardware.waitForSources(sources)
+            for _ in 0..<40 {
+                hardware.latest.deliver(rate: 48_000)
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            XCTAssertTrue(heard.hasStarted)
+            XCTAssertEqual(heard.failures, [])
+            XCTAssertEqual(hardware.sources.count, sources)
+            if sources == 1 { hardware.latest.change() }
+        }
+        try await start.value
+        // It is still opened again when it stops without notice.
+        try await hardware.waitForSources(3)
+        microphone.stop()
+    }
+
     /// The AirPods case: the engine stops because they changed to another rate.
     func testACaptureGoesOnWhenTheHardwareChangesFormat() async throws {
         let hardware = FakeHardware(speaksOnOpen: true)
@@ -507,6 +562,7 @@ private final class FakeHardware: Sendable {
         var sources: [FakeSource] = []
         var rate = 48_000.0
         var speaksOnOpen: Bool
+        var needsLink = false
         var changesOnOpen: Bool
         var failingOpens: Int
         var openingTakes: TimeInterval = 0
@@ -538,6 +594,10 @@ private final class FakeHardware: Sendable {
     var speaksOnOpen: Bool {
         get { state.withLock { $0.speaksOnOpen } }
         set { state.withLock { $0.speaksOnOpen = newValue } }
+    }
+    var needsLink: Bool {
+        get { state.withLock { $0.needsLink } }
+        set { state.withLock { $0.needsLink = newValue } }
     }
     var openingTakes: TimeInterval {
         get { state.withLock { $0.openingTakes } }
@@ -598,6 +658,7 @@ private final class FakeSource: MicrophoneSource, Sendable {
 
     var hasEngine: Bool { state.withLock { $0.hasEngine } }
     var isRunning: Bool { state.withLock { $0.isRunning } }
+    var needsLink: Bool { hardware.needsLink }
     var wasOpened: Bool { state.withLock { $0.wasOpened } }
     var isClosing: Bool { state.withLock { $0.isClosing } }
 
@@ -634,6 +695,23 @@ private final class FakeSource: MicrophoneSource, Sendable {
     /// Hands over one more buffer while it closes, as an engine can.
     func speakOnClose(rate: Double) { state.withLock { $0.rateOnClose = rate } }
 
+    /// Delivers audio with the given peak level in dB in every 10 ms.
+    func deliver(levels: [Double], windowsPerBuffer: Int) {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 48_000, channels: 1)!
+        for start in stride(from: 0, to: levels.count, by: windowsPerBuffer) {
+            let levels = levels[start..<min(start + windowsPerBuffer, levels.count)]
+            let count = AVAudioFrameCount(levels.count * 480)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
+            buffer.frameLength = count
+            for (window, level) in levels.enumerated() {
+                (buffer.floatChannelData![0] + window * 480)
+                    .update(repeating: Float(pow(10, level / 20)), count: 480)
+            }
+            deliver(buffer)
+        }
+    }
+
+    /// Delivers silence.
     func deliver(rate: Double) {
         let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 16)!

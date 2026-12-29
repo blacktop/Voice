@@ -111,7 +111,8 @@ ID, private Keychain group, and Enhanced Security entitlements.
 Grant Microphone, Accessibility, and Input Monitoring from Voice's Settings.
 If the Event tap row does not read **Ready** after you change Privacy &
 Security, quit and reopen Voice. Then focus a text field, hold Right Option
-until the overlay says **Listening**, speak, and release.
+until the overlay says **Listening**, speak, and release. A Bluetooth microphone
+can take a second to open, so Voice also plays a short sound then.
 
 Since macOS 27.3 you choose which apps Voice may type into. In System Settings ›
 Privacy & Security › System & App Protection Override, select Voice, or add it

@@ -4,6 +4,8 @@ import Foundation
 /// The hardware side of `Microphone`, opened once.
 protocol MicrophoneSource: AnyObject {
     var isRunning: Bool { get }
+    /// Whether it delivers audio before its microphone is connected.
+    var needsLink: Bool { get }
 
     /// `onChange` reports that the hardware changed, on any thread. The source may have
     /// stopped by then.
@@ -26,6 +28,8 @@ final class AudioEngineSource: MicrophoneSource {
     private var hasTap = false
 
     var isRunning: Bool { engine?.isRunning == true }
+
+    var needsLink: Bool { DefaultAudioInput.current()?.isBluetooth == true }
 
     func open(
         onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void,
