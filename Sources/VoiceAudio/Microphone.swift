@@ -174,7 +174,7 @@ public actor Microphone {
                 },
                 onChange: report { $0.sourceChanged(attempt: attempt) })
             capture.source = source
-            gate.hasOpened()
+            gate.hasOpened(needsLink: needsLink)
         } catch let error as MicrophoneError {
             return fail(error)
         } catch {
@@ -195,9 +195,7 @@ public actor Microphone {
     }
 
     private func heardAudio(attempt: Int) {
-        guard attempt == self.attempt, let capture, capture.source != nil,
-            capture.deadline != nil
-        else { return }
+        guard attempt == self.attempt, let capture, capture.deadline != nil else { return }
         capture.deadline = nil
         guard !capture.isReady else {
             let gap = capture.lastHeard.duration(to: gate.lastBuffer)
@@ -221,7 +219,7 @@ public actor Microphone {
         } else if capture.deadline == nil {
             Self.logger.notice("the microphone went silent; opening it again")
             open()
-        } else if capture.source != nil, gate.lastBuffer > capture.lastHeard {
+        } else if gate.hasForwardedAudio {
             Self.logger.notice("the microphone delivers only silence")
             heardAudio(attempt: attempt)
             checkAudio(attempt: attempt)

@@ -47,10 +47,99 @@ final class MicrophoneTests: XCTestCase {
 
                 hardware.latest.deliver(levels: live + live, windowsPerBuffer: windows)
                 try await start.value
-                XCTAssertEqual(heard.rates.count, (before.count + 20) / windows)
+                XCTAssertEqual(heard.frames, (before.count + 20 - 15) * 480, "\(name), \(windows)")
                 microphone.stop()
             }
         }
+    }
+
+    func testBluetoothDropsOnlyTheOldFramesWhenOneBufferSpansTheCutoff() async throws {
+        let hardware = FakeHardware()
+        hardware.needsLink = true
+        let microphone = hardware.microphone()
+        defer { microphone.stop() }
+        let samples = Mutex<[Float]>([])
+        let start = Task {
+            try await microphone.start(
+                onBuffer: { buffer in
+                    let data = UnsafeBufferPointer(
+                        start: buffer.floatChannelData?.pointee, count: Int(buffer.frameLength))
+                    samples.withLock { $0.append(contentsOf: data) }
+                },
+                onFailure: { XCTFail("Unexpected failure: \($0)") })
+        }
+        try await hardware.waitForSources(1)
+        let old = [Double](repeating: -8, count: 15)
+        let live = [Double](repeating: -40, count: 5)
+        hardware.latest.deliver(levels: old + live, windowsPerBuffer: 20)
+        try await start.value
+
+        let recorded = samples.withLock { $0 }
+        XCTAssertEqual(recorded.count, 2_400)
+        XCTAssertTrue(recorded.allSatisfy { abs($0 - 0.01) < 0.000_001 })
+    }
+
+    func testBluetoothReplacementNeedsItsOwnBuffersToCountAsMuted() async throws {
+        let leftover = [-8.0, -10, -11]
+        let silence = [Double](repeating: -.infinity, count: 20)
+        for (name, first, replacement) in [
+            ("no buffers", leftover, []), ("only discarded audio", silence, leftover),
+        ] {
+            let hardware = FakeHardware()
+            hardware.needsLink = true
+            let microphone = hardware.microphone(audioTimeout: .milliseconds(200))
+            defer { microphone.stop() }
+            let heard = Heard()
+            let start = Task { try await heard.start(microphone) }
+            try await hardware.waitForSources(1)
+            hardware.latest.deliver(levels: first, windowsPerBuffer: 10)
+            hardware.latest.change()
+            try await hardware.waitForSources(2)
+            hardware.latest.deliver(levels: replacement, windowsPerBuffer: 3)
+
+            await assertThrows(.unavailable) { try await start.value }
+            XCTAssertFalse(heard.hasStarted, name)
+            XCTAssertEqual(hardware.sources.count, 2, name)
+        }
+    }
+
+    func testOpeningKeepsSamplesInOrderWhenBluetoothReusesItsBuffer() async throws {
+        let hardware = FakeHardware { source in
+            let rate = source.hardwareRate
+            let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+            let count = AVAudioFrameCount(rate / 10)
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: count)!
+            buffer.frameLength = count
+            let samples = buffer.floatChannelData!.pointee
+            for level: Float in [1, 0.5, 0.25] {
+                samples.update(repeating: level, count: Int(count))
+                source.deliver(buffer)
+            }
+            samples.update(repeating: 0, count: Int(count))
+        }
+        hardware.needsLink = true
+        let microphone = hardware.microphone()
+        defer { microphone.stop() }
+        let recorded = Mutex<[Float]>([])
+        try await microphone.start(
+            onBuffer: { buffer in
+                let samples = UnsafeBufferPointer(
+                    start: buffer.floatChannelData?.pointee, count: Int(buffer.frameLength))
+                recorded.withLock { $0.append(contentsOf: samples) }
+            },
+            onFailure: { XCTFail("Unexpected failure: \($0)") })
+
+        hardware.rate = 24_000
+        hardware.latest.change()
+        try await hardware.waitForSources(2)
+        await microphone.settle()
+
+        var expected: [Float] = []
+        for rate in [48_000, 24_000] {
+            expected.append(contentsOf: repeatElement(0.5, count: rate / 20))
+            expected.append(contentsOf: repeatElement(0.25, count: rate / 10))
+        }
+        XCTAssertTrue(recorded.withLock { $0 == expected })
     }
 
     func testAMutedMicrophoneStartsAndSurvivesAHardwareChange() async throws {
@@ -63,7 +152,10 @@ final class MicrophoneTests: XCTestCase {
         for sources in 1...2 {
             try await hardware.waitForSources(sources)
             for _ in 0..<40 {
-                hardware.latest.deliver(rate: 48_000)
+                // Faster than real time, so that the discarded 150 ms are over well before
+                // the timeout, even on a busy Mac.
+                hardware.latest.deliver(
+                    levels: [-.infinity, -.infinity, -.infinity], windowsPerBuffer: 3)
                 try await Task.sleep(for: .milliseconds(10))
             }
             XCTAssertTrue(heard.hasStarted)
@@ -268,6 +360,20 @@ final class MicrophoneTests: XCTestCase {
         microphone.stop()
     }
 
+    func testAudioFromAReplacedSourceDoesNotMakeASilentOneReady() async {
+        // The report about the change is on its way before the one about the audio.
+        let isFirst = Atomic(true)
+        let hardware = FakeHardware(duringOpen: { source in
+            guard isFirst.exchange(false, ordering: .relaxed) else { return }
+            source.change()
+            source.deliver(rate: 48_000)
+        })
+        await assertThrows(.unavailable) {
+            try await Heard().start(hardware.microphone(audioTimeout: .milliseconds(100)))
+        }
+        XCTAssertEqual(hardware.sources.count, 2)
+    }
+
     func testACaptureFailsOnceWhenAudioDoesNotComeBack() async throws {
         let hardware = FakeHardware(speaksOnOpen: true)
         let heard = Heard()
@@ -307,6 +413,7 @@ final class MicrophoneTests: XCTestCase {
 
         try await heard.start(microphone)
         XCTAssertEqual(hardware.sources.count, 4)
+        XCTAssertEqual(heard.rates, [48_000], "Only the successful open may contribute audio")
         microphone.stop()
     }
 
@@ -499,6 +606,7 @@ private final class ExclusiveHandler: Sendable {
 private final class Heard: Sendable {
     private struct State {
         var rates: [Double] = []
+        var frames = 0
         var failures: [MicrophoneError] = []
         var hasStarted = false
     }
@@ -506,13 +614,17 @@ private final class Heard: Sendable {
     private let state = Mutex(State())
 
     var rates: [Double] { state.withLock { $0.rates } }
+    var frames: Int { state.withLock { $0.frames } }
     var failures: [MicrophoneError] { state.withLock { $0.failures } }
     var hasStarted: Bool { state.withLock { $0.hasStarted } }
 
     func start(_ microphone: Microphone) async throws {
         try await microphone.start(
             onBuffer: { buffer in
-                self.state.withLock { $0.rates.append(buffer.format.sampleRate) }
+                self.state.withLock {
+                    $0.rates.append(buffer.format.sampleRate)
+                    $0.frames += Int(buffer.frameLength)
+                }
             },
             onFailure: { error in
                 guard let error = error as? MicrophoneError else {
@@ -558,12 +670,15 @@ private final class FakeHardware: Sendable {
 
     private let state: Mutex<State>
     let failure: any Error
+    let duringOpen: @Sendable (FakeSource) -> Void
 
     init(
         speaksOnOpen: Bool = false, changesOnOpen: Bool = false, failingOpens: Int = 0,
-        failure: any Error = FakeSource.OpenError()
+        failure: any Error = FakeSource.OpenError(),
+        duringOpen: @escaping @Sendable (FakeSource) -> Void = { _ in }
     ) {
         self.failure = failure
+        self.duringOpen = duringOpen
         state = Mutex(
             State(
                 speaksOnOpen: speaksOnOpen, changesOnOpen: changesOnOpen,
@@ -646,6 +761,7 @@ private final class FakeSource: MicrophoneSource, Sendable {
     var hasEngine: Bool { state.withLock { $0.hasEngine } }
     var isRunning: Bool { state.withLock { $0.isRunning } }
     var needsLink: Bool { hardware.needsLink }
+    var hardwareRate: Double { hardware.rate }
     var wasOpened: Bool { state.withLock { $0.wasOpened } }
     var isClosing: Bool { state.withLock { $0.isClosing } }
 
@@ -664,6 +780,7 @@ private final class FakeSource: MicrophoneSource, Sendable {
             state.onChange = onChange
         }
         if hardware.openingTakes > 0 { Thread.sleep(forTimeInterval: hardware.openingTakes) }
+        hardware.duringOpen(self)
         if hardware.speaksOnOpen { deliver(rate: hardware.rate) }
         if fails { throw hardware.failure }
         if hardware.changesOnOpen { change() }
