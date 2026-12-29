@@ -26,7 +26,7 @@ final class MicrophoneInputTests: XCTestCase {
         )
         buffer.frameLength = 342
 
-        let input = try XCTUnwrap(MicrophoneInput.makeAnalyzerInput(buffer: buffer))
+        let input = AnalyzerFeed.makeAnalyzerInput(buffer: buffer)
 
         XCTAssertNil(input.bufferStartTime)
     }
@@ -78,6 +78,35 @@ final class MicrophoneInputTests: XCTestCase {
         XCTAssertFalse(drained.isEmpty, "flush produced no audio; the tail would be lost")
     }
 
+    /// AirPods can leave 48 kHz for 24 kHz in the middle of a dictation.
+    func testTheAnalyzerHearsAllAudioWhenTheMicrophoneChangesFormat() async throws {
+        guard #available(macOS 27, *) else {
+            throw XCTSkip("AnalyzerInputConverter requires macOS 27")
+        }
+        let conversion = try await Self.makeConversion()
+        let analyzerFormat = try XCTUnwrap(
+            AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let input = AsyncThrowingStream<AnalyzerInput, Error>.makeStream()
+        let feed = AnalyzerFeed(
+            continuation: input.continuation,
+            outputFormat: analyzerFormat,
+            inputConversion: conversion,
+            onFailure: { XCTFail("Unexpected failure: \($0)") }
+        )
+        for rate in [48_000.0, 24_000, 48_000] {
+            for _ in 0..<10 {
+                feed.append(Self.silentBuffer(frames: AVAudioFrameCount(rate / 10), rate: rate))
+            }
+        }
+        feed.finish()
+
+        var seconds = 0.0
+        for try await piece in input.stream {
+            seconds += Double(piece.buffer.frameLength) / piece.bufferFormat.sampleRate
+        }
+        XCTAssertEqual(seconds, 3, accuracy: 0.01)
+    }
+
     /// The conversion is documented as serialising the capture thread's
     /// convert() against flush() on stop. Removing the lock must be visible.
     func testAnalyzerInputConversionSurvivesConcurrentConvertAndFlush() async throws {
@@ -107,7 +136,7 @@ final class MicrophoneInputTests: XCTestCase {
     func testFlushFailureFinishesInputStreamWithError() async {
         let pair = AsyncThrowingStream<AnalyzerInput, Error>.makeStream()
 
-        MicrophoneInput.finishInputStream(pair.continuation) {
+        AnalyzerFeed.finishInputStream(pair.continuation) {
             throw TestFlushError.failed
         }
 
@@ -142,10 +171,12 @@ final class MicrophoneInputTests: XCTestCase {
         return try await AnalyzerInputConversion.make(compatibleWith: [transcriber])
     }
 
-    private static func silentBuffer(frames: AVAudioFrameCount) -> AVAudioPCMBuffer {
+    private static func silentBuffer(
+        frames: AVAudioFrameCount, rate: Double = 48_000
+    ) -> AVAudioPCMBuffer {
         let format = AVAudioFormat(
             commonFormat: .pcmFormatFloat32,
-            sampleRate: 48_000,
+            sampleRate: rate,
             channels: 1,
             interleaved: false
         )!
@@ -155,22 +186,6 @@ final class MicrophoneInputTests: XCTestCase {
             for frame in 0..<Int(frames) { channel.pointee[frame] = 0 }
         }
         return buffer
-    }
-
-    func testEmptyConvertedBufferIsNotSubmitted() throws {
-        let format = try XCTUnwrap(
-            AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: 16_000,
-                channels: 1,
-                interleaved: false
-            )
-        )
-        let buffer = try XCTUnwrap(
-            AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 342)
-        )
-
-        XCTAssertNil(MicrophoneInput.makeAnalyzerInput(buffer: buffer))
     }
 
     func testRoundedConvertedBufferCanOutlastNextSourceTimestamp() {

@@ -1,16 +1,45 @@
 # Architecture and platform strategy
 
-Voice is split into five targets so privacy-sensitive code has a visible seam:
+Voice is split into six targets so privacy-sensitive code has a visible seam:
 
 - `VoiceCore` owns transcripts, cleanup validation, protected spans, and agent
   transport contracts. It has no UI, microphone, process, or network access.
+- `VoiceAudio` is the only code that opens the microphone. Both recognizer paths
+  record through its `Microphone`.
 - `VoicePlatform` owns public Apple frameworks, encrypted local storage, and
   explicit agent-process transports.
 - `VoiceExperimental` may capability-probe private Apple frameworks. The app
   does not link them and never requires them.
-- `VoiceMLX` owns the optional Apple-Silicon PCM capture, pinned model download,
-  and native MLX ASR adapter. It depends on `VoiceCore`, not `VoicePlatform`.
+- `VoiceMLX` owns the optional Apple-Silicon recording, pinned model download,
+  and native MLX ASR adapter. It depends on `VoiceCore` and `VoiceAudio`, not
+  `VoicePlatform`.
 - `Voice` is the SwiftUI menu-bar app and privacy-boundary selector.
+
+## Microphone changes during a dictation
+
+Core Audio stops an audio engine when its hardware changes format. AirPods cause
+that often: opening their microphone switches them from music to headset mode,
+which runs at 48 kHz at some times and 24 kHz at others. Two things keep that from
+ending a dictation:
+
+- Every dictation gets a new audio engine. Building it makes the AirPods switch
+  before the engine starts. An engine kept from an earlier dictation starts first,
+  and the switch then stops it.
+- When an engine stops anyway, `Microphone` opens the microphone again, in the
+  format it has by then, and the dictation goes on with everything heard so far.
+  The words spoken during the gap are lost. macOS can take about 2.5 seconds to
+  allow the new engine; that time does not count as silence.
+
+A microphone that goes silent for two seconds is opened again too. The dictation
+fails when two more seconds bring no audio, and it keeps what was heard before.
+
+When the key is released while the microphone is still opening, nothing is
+recorded. An open microphone hands over its last buffer as it closes, so that the
+end of the last word is kept. That buffer can reach past the release by the time
+closing takes: at most 20 ms in 48 closes logged on 2026-12-29.
+
+Every input channel counts equally, so a voice on any input of an audio interface
+is heard.
 
 ## Latency path
 

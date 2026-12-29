@@ -62,11 +62,15 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
         return true
     }
 
+    /// Ends a hold whose key-up may never be seen.
+    public func releaseHeldKey() {
+        guard hotkeyState.reset() else { return }
+        eventSequence &+= 1
+        onRelease(eventSequence)
+    }
+
     public func stop() {
-        if hotkeyState.reset() {
-            eventSequence &+= 1
-            onRelease(eventSequence)
-        }
+        releaseHeldKey()
         if let source = runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
         }
@@ -78,12 +82,9 @@ public final class GlobalHotkeyMonitor: @unchecked Sendable {
         eventTap = nil
     }
 
-    fileprivate func handle(type: CGEventType, event: CGEvent) {
+    func handle(type: CGEventType, event: CGEvent) {
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if hotkeyState.reset() {
-                eventSequence &+= 1
-                onRelease(eventSequence)
-            }
+            releaseHeldKey()
             if let eventTap {
                 CGEvent.tapEnable(tap: eventTap, enable: true)
             }

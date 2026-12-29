@@ -132,9 +132,7 @@ public struct MLXTranscriptionMetrics: Sendable {
 
 public enum MLXSpeechRecognizerError: LocalizedError, Sendable {
     case alreadyRunning
-    case audioDeviceChanged
     case audioDurationLimit(TimeInterval)
-    case audioEngineUnavailable
     case emptyAudio
     case invalidAudioFormat
     case modelOutputMissing
@@ -147,13 +145,8 @@ public enum MLXSpeechRecognizerError: LocalizedError, Sendable {
         switch self {
         case .alreadyRunning:
             "MLX speech recognition is already capturing audio."
-        case .audioDeviceChanged:
-            "The audio input device changed mid-capture. Hold the hotkey to try again."
         case .audioDurationLimit(let seconds):
             "MLX dictation is limited to \(Int(seconds)) seconds per turn."
-        case .audioEngineUnavailable:
-            "Voice could not start the selected microphone. Check or reconnect the input "
-                + "device in System Settings, then hold Right Option again."
         case .emptyAudio:
             "The microphone did not capture enough audio to transcribe."
         case .invalidAudioFormat:

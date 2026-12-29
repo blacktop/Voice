@@ -109,10 +109,8 @@ public actor MLXSpeechRecognizer: SpeechRecognizing {
             isCapturing = false
             throw error
         }
-        guard self.generation == generation else {
-            capture.cancel()
-            throw takeoverError()
-        }
+        // Whatever took over has stopped this capture, and a newer start may have it by now.
+        guard self.generation == generation else { throw takeoverError() }
         hasStarted = true
         return pair.stream
     }

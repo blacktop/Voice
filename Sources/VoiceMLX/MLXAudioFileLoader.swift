@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import VoiceAudio
 
 enum MLXAudioFileLoaderError: LocalizedError {
     case unreadable(String)
@@ -20,7 +21,7 @@ enum MLXAudioFileLoaderError: LocalizedError {
 
 /// Reads an audio file (WAV, M4A, MP3, AIFF — anything AVAudioFile decodes)
 /// and converts it to the 16 kHz mono Float32 samples the MLX ASR models
-/// expect, matching the live-capture pipeline in MLXAudioCapture.
+/// expect.
 enum MLXAudioFileLoader {
     static func load(url: URL, sampleRate: Double = 16_000) throws -> MLXCapturedAudio {
         let name = url.lastPathComponent
@@ -47,6 +48,7 @@ enum MLXAudioFileLoader {
             throw MLXAudioFileLoaderError.empty(name)
         }
 
+        let source = sourceBuffer.mixedToMono()
         guard
             let outputFormat = AVAudioFormat(
                 commonFormat: .pcmFormatFloat32,
@@ -54,12 +56,10 @@ enum MLXAudioFileLoader {
                 channels: 1,
                 interleaved: false
             ),
-            let converter = AVAudioConverter(from: file.processingFormat, to: outputFormat)
+            let converter = AVAudioConverter(from: source.format, to: outputFormat)
         else {
             throw MLXAudioFileLoaderError.conversionFailed(name)
         }
-        converter.downmix =
-            file.processingFormat.channelCount > outputFormat.channelCount
 
         let ratio = sampleRate / file.processingFormat.sampleRate
         let convertedFrames = (Double(sourceBuffer.frameLength) * ratio).rounded(.up)
@@ -77,12 +77,12 @@ enum MLXAudioFileLoader {
             }
             supplied = true
             inputStatus.pointee = .haveData
-            return sourceBuffer
+            return source
         }
         guard conversionError == nil, status != .error else {
             throw MLXAudioFileLoaderError.conversionFailed(name)
         }
-        let samples = try MLXAudioCapture.monoSamples(from: output)
+        let samples = try MLXAudioRecording.monoSamples(from: output)
         guard !samples.isEmpty else {
             throw MLXAudioFileLoaderError.empty(name)
         }

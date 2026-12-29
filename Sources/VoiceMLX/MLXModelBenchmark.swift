@@ -113,11 +113,9 @@ public actor MLXModelBenchmark {
             }
             try await capture.start { error in onFailure(error.localizedDescription) }
             // start() suspends while the engine proves it delivers audio; a
-            // cancel() during that window must not be undone here.
-            guard startID == id else {
-                capture.cancel()
-                throw CancellationError()
-            }
+            // cancel() during that window must not be undone here. It has stopped
+            // the capture, which a newer recording may have by now.
+            guard startID == id else { throw CancellationError() }
             startID = nil
             recordingModels = models
             return models

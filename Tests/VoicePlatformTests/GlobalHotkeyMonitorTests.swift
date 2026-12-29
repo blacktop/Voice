@@ -1,10 +1,28 @@
 import CoreGraphics
+import Synchronization
 import VoiceCore
 import XCTest
 
 @testable import VoicePlatform
 
 final class GlobalHotkeyMonitorTests: XCTestCase {
+    /// Used before sleep, during which the key-up goes unnoticed.
+    func testAHeldKeyCanBeReleasedWithoutItsKeyUp() throws {
+        let events = Mutex<[String]>([])
+        let monitor = GlobalHotkeyMonitor(
+            onPress: { id, _ in events.withLock { $0.append("press \(id)") } },
+            onRelease: { id in events.withLock { $0.append("release \(id)") } })
+        monitor.releaseHeldKey()
+        let press = try XCTUnwrap(
+            CGEvent(keyboardEventSource: nil, virtualKey: 61, keyDown: true))
+        press.flags = .maskAlternate
+        monitor.handle(type: .flagsChanged, event: press)
+
+        monitor.releaseHeldKey()
+        monitor.releaseHeldKey()
+        XCTAssertEqual(events.withLock { $0 }, ["press 1", "release 2"])
+    }
+
     func testLeftOptionIsIgnored() {
         var state = RightOptionHotkeyState()
 

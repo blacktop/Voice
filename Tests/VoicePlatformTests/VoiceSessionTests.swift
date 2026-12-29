@@ -311,6 +311,35 @@ final class VoiceSessionTests: XCTestCase {
         XCTAssertEqual(prepareCount, 2)
     }
 
+    /// The microphone takes a moment to open. What it hears once the key is up is not for
+    /// Voice, whether the recognizer notices the cancellation or returns with audio.
+    func testReleasingBeforeTheMicrophoneIsOpenRecordsNothing() async throws {
+        for honorsCancellation in [true, false] {
+            let recognizer = OpeningRecognizer(honorsCancellation: honorsCancellation)
+            let transport = TestAgentTransport(response: "Unused")
+            let ended = expectation(description: "the turn ends")
+            let session = makeSession(
+                recognizer: recognizer,
+                onPresentation: { presentation in
+                    if presentation.message.contains("not ready yet") { ended.fulfill() }
+                })
+            try await session.connectPlanning(
+                transport: transport, configuration: configuration)
+
+            await session.handleHotkeyPress(eventID: 1, mode: .conservative, planning: true)
+            await recognizer.opening.wait()
+            await session.handleHotkeyRelease(eventID: 2)
+            await recognizer.cancelled.wait()
+            await recognizer.deliverAudio.open()
+            await fulfillment(of: [ended], timeout: 3)
+
+            // Throws if something left behind blocks the next recording.
+            _ = try await session.reserveExternalCapture()
+            let prompts = await transport.prompts
+            XCTAssertEqual(prompts, [])
+        }
+    }
+
     func testIdleRecognizerCanBeUnloadedAndPreparedAgain() async {
         let recognizer = TestSpeechRecognizer(text: "ready again")
         let session = makeSession(recognizer: recognizer)
@@ -876,8 +905,7 @@ private actor BlockingPreparationRecognizer: SpeechRecognizing {
     }
 }
 
-/// A recognizer that reports cancellation while the session still owns the
-/// capture, which is what a microphone device change during startup produces.
+/// A recognizer that reports cancellation while the session still owns the capture.
 private actor CancellingStartRecognizer: SpeechRecognizing {
     private(set) var prepareCount = 0
 
@@ -892,6 +920,40 @@ private actor CancellingStartRecognizer: SpeechRecognizing {
     func stop() {}
 
     func cancel() {}
+
+    func shutdown() {}
+}
+
+/// Its microphone opens only when told to, or not at all once cancelled.
+private actor OpeningRecognizer: SpeechRecognizing {
+    nonisolated let opening = AsyncGate()
+    nonisolated let cancelled = AsyncGate()
+    nonisolated let deliverAudio = AsyncGate()
+    private let honorsCancellation: Bool
+    private var isCancelled = false
+
+    init(honorsCancellation: Bool) { self.honorsCancellation = honorsCancellation }
+
+    func prepare(contextualStrings _: [String]) {}
+
+    func start() async throws -> AsyncThrowingStream<TranscriptEvent, Error> {
+        await opening.open()
+        await deliverAudio.wait()
+        if isCancelled, honorsCancellation { throw CancellationError() }
+        return AsyncThrowingStream { continuation in
+            continuation.yield(
+                TranscriptEvent(
+                    text: "said after the release", startTime: 0, duration: 1, isFinal: true))
+            continuation.finish()
+        }
+    }
+
+    func stop() {}
+
+    func cancel() async {
+        isCancelled = true
+        await cancelled.open()
+    }
 
     func shutdown() {}
 }

@@ -55,6 +55,17 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
         SKIP_INSTALL: YES
         SWIFT_INSTALL_OBJC_HEADER: NO
+  VoiceAudio:
+    type: library.static
+    platform: macOS
+    sources:
+      - Sources/VoiceAudio
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.blacktop.Voice.audio
+        GENERATE_INFOPLIST_FILE: YES
+        SKIP_INSTALL: YES
+        SWIFT_INSTALL_OBJC_HEADER: NO
   VoicePlatform:
     type: library.static
     platform: macOS
@@ -62,6 +73,7 @@ targets:
       - Sources/VoicePlatform
     dependencies:
       - target: VoiceCore
+      - target: VoiceAudio
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.blacktop.Voice.platform
@@ -88,6 +100,7 @@ targets:
       - Sources/VoiceMLX
     dependencies:
       - target: VoiceCore
+      - target: VoiceAudio
       - package: VoiceMLXRuntime
         product: VoiceMLXRuntime
     settings:
@@ -108,6 +121,7 @@ targets:
     dependencies:
       - target: VoiceNotifications
       - target: VoiceCore
+      - target: VoiceAudio
       - target: VoicePlatform
       - target: VoiceMLX
       # VoiceMLX is a static library, so its Swift package linkage must also be
@@ -154,6 +168,7 @@ targets:
       - Sources/VoiceBench
     dependencies:
       - target: VoiceCore
+      - target: VoiceAudio
       - target: VoiceMLX
       - package: VoiceMLXRuntime
         product: VoiceMLXRuntime
@@ -170,6 +185,7 @@ targets:
     dependencies:
       - target: VoiceNotifications
       - target: VoiceCore
+      - target: VoiceAudio
       - target: VoicePlatform
       - target: VoiceMLX
       - package: VoiceMLXRuntime
@@ -247,6 +263,7 @@ targets:
       - target: VoiceMLX
       - target: VoicePlatform
       - target: VoiceCore
+      - target: VoiceAudio
       - package: VoiceMLXRuntime
         product: VoiceMLXRuntime
       - package: swift-argument-parser
@@ -272,6 +289,17 @@ targets:
     dependencies:
       - target: VoicePlatform
       - target: VoiceCore
+      - target: VoiceAudio
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+  VoiceAudioTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - Tests/VoiceAudioTests
+    dependencies:
+      - target: VoiceAudio
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
@@ -283,6 +311,7 @@ targets:
     dependencies:
       - target: VoiceMLX
       - target: VoiceCore
+      - target: VoiceAudio
       - package: VoiceMLXRuntime
         product: VoiceMLXRuntime
     settings:
@@ -297,6 +326,7 @@ schemes:
         # compiles them so the target cannot rot.
         VoiceExperimental: [build]
         VoiceCoreTests: [test]
+        VoiceAudioTests: [test]
         VoicePlatformTests: [test]
         VoiceMLXTests: [test]
         VoiceSayTests: [test]
@@ -305,6 +335,7 @@ schemes:
     test:
       targets:
         - VoiceCoreTests
+        - VoiceAudioTests
         - VoicePlatformTests
         - VoiceMLXTests
         - VoiceSayTests

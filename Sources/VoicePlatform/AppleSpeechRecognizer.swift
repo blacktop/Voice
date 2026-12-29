@@ -112,17 +112,14 @@ public actor AppleSpeechRecognizer: SpeechRecognizing {
 
         guard
             let format = await SpeechAnalyzer.bestAvailableAudioFormat(
-                compatibleWith: [transcriber],
-                considering: microphone.naturalFormat
+                compatibleWith: [transcriber]
             )
         else {
             throw AppleSpeechRecognizerError.noCompatibleAudioFormat
         }
         try await analyzer.prepareToAnalyze(in: format)
         // AnalyzerInput(buffer:) traps inside Speech.framework on macOS 27, so
-        // buffers go through this converter instead. The factory is async, so
-        // it has to be built here rather than in the synchronous microphone
-        // start.
+        // buffers go through this converter instead.
         if #available(macOS 27, *) {
             inputConversion = try await AnalyzerInputConversion.make(
                 compatibleWith: [transcriber]
@@ -177,7 +174,7 @@ public actor AppleSpeechRecognizer: SpeechRecognizing {
                 continuation.finish()
             } catch {
                 continuation.finish(throwing: error)
-                await self.handleRuntimeFailure(error)
+                await self.handleRuntimeFailure(error, of: continuation)
             }
         }
         resultTask = startedResultTask
@@ -188,7 +185,7 @@ public actor AppleSpeechRecognizer: SpeechRecognizing {
                 inputConversion: inputConversion,
                 onFailure: { [weak self] error in
                     Task {
-                        await self?.handleRuntimeFailure(error)
+                        await self?.handleRuntimeFailure(error, of: continuation)
                     }
                 }
             )
@@ -205,21 +202,14 @@ public actor AppleSpeechRecognizer: SpeechRecognizing {
             // Losing the race above means another path already stopped this
             // microphone and analyzer, and the actor's fields may now describe
             // a newer session that must not be cleared here.
-            let ownsSession = resultTask == startedResultTask
-            startedResultTask.cancel()
-            continuation.finish(throwing: error)
-            if ownsSession {
-                microphone.stop()
-                await analyzer.cancelAndFinishNow()
+            guard resultTask == startedResultTask else {
+                await startedResultTask.value
+                // A runtime failure has finished the stream with its error, which says
+                // more than the cancellation it caused here.
+                for try await _ in outputPair.stream {}
+                throw CancellationError()
             }
-            await startedResultTask.value
-            guard ownsSession else { throw CancellationError() }
-            resultTask = nil
-            outputContinuation = nil
-            self.analyzer = nil
-            self.transcriber = nil
-            self.outputFormat = nil
-            self.inputConversion = nil
+            await tearDown(finishingWith: error, scheduleRebuild: false)
             throw error
         }
         return outputPair.stream
@@ -228,21 +218,19 @@ public actor AppleSpeechRecognizer: SpeechRecognizing {
     public func stop() async throws {
         microphone.stop()
         guard let analyzer else { return }
+        let task = resultTask
         do {
             try await analyzer.finalizeAndFinishThroughEndOfInput()
-            await resultTask?.value
-            resultTask = nil
-            outputContinuation = nil
+            await task?.value
+            // A cancel() during the waits has already cleared this session.
+            guard self.analyzer === analyzer else { return }
             // A finished analyzer closes its module result streams. Recreate
             // the session for the next capture; process-lifetime model retention
             // keeps the expensive system resources warm.
-            self.analyzer = nil
-            transcriber = nil
-            outputFormat = nil
-            inputConversion = nil
+            clearSession()
             scheduleSessionRebuild()
         } catch {
-            await cancel()
+            if self.analyzer === analyzer { await cancel() }
             throw error
         }
     }
@@ -259,41 +247,45 @@ public actor AppleSpeechRecognizer: SpeechRecognizing {
         await tearDown(scheduleRebuild: false)
     }
 
-    private func tearDown(scheduleRebuild: Bool) async {
+    private func tearDown(finishingWith error: Error? = nil, scheduleRebuild: Bool) async {
         microphone.stop()
         let task = resultTask
+        let analyzer = analyzer
         task?.cancel()
-        resultTask = nil
-        outputContinuation?.finish()
-        outputContinuation = nil
-        if let analyzer {
-            await analyzer.cancelAndFinishNow()
-        }
+        outputContinuation?.finish(throwing: error)
+        clearSession()
+        await analyzer?.cancelAndFinishNow()
         await task?.value
-        self.analyzer = nil
-        transcriber = nil
-        outputFormat = nil
-        inputConversion = nil
-        if scheduleRebuild {
-            scheduleSessionRebuild()
-        }
+        if scheduleRebuild { rebuildSessionIfMissing() }
     }
 
-    private func handleRuntimeFailure(_ error: Error) async {
-        guard resultTask != nil || outputContinuation != nil else { return }
-        microphone.stop()
-        let task = resultTask
-        task?.cancel()
+    /// Comes before any wait for the old session to end: a new one can begin meanwhile,
+    /// and must neither get the old analyzer nor lose its own.
+    private func clearSession() {
         resultTask = nil
-        outputContinuation?.finish(throwing: error)
         outputContinuation = nil
-        if let analyzer {
-            await analyzer.cancelAndFinishNow()
-        }
-        self.analyzer = nil
+        analyzer = nil
         transcriber = nil
         outputFormat = nil
         inputConversion = nil
-        scheduleSessionRebuild()
+    }
+
+    private func rebuildSessionIfMissing() {
+        if analyzer == nil { scheduleSessionRebuild() }
+    }
+
+    /// Ignores the failure of an earlier session, which no longer owns the fields below.
+    private func handleRuntimeFailure(
+        _ error: Error, of continuation: AsyncThrowingStream<TranscriptEvent, Error>.Continuation
+    ) async {
+        guard outputContinuation == continuation else { return }
+        microphone.stop()
+        let analyzer = analyzer
+        // Not awaited: this can run inside that task.
+        resultTask?.cancel()
+        continuation.finish(throwing: error)
+        clearSession()
+        await analyzer?.cancelAndFinishNow()
+        rebuildSessionIfMissing()
     }
 }

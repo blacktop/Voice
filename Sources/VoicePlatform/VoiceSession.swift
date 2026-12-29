@@ -63,6 +63,8 @@ public actor VoiceSession {
     private var recognizerReplacementID: UUID?
     private var recognizerReplacementCommitted = false
     private var hotkeyHeld = false
+    /// The turn whose microphone is opening, until its hotkey is released.
+    private var openingCaptureID: UUID?
     /// The recording that has the microphone, from the start of a turn until its
     /// recording has ended, so nothing Voice plays can reach the microphone.
     private var microphoneOwner: UUID? {
@@ -543,8 +545,7 @@ public actor VoiceSession {
         }
     }
 
-    /// A recognizer can report cancellation while this capture is still the
-    /// active one — a device change during microphone startup, for instance.
+    /// A recognizer can report cancellation while this capture is still the active one.
     /// Returning without resetting would strand the session in `.preparing`,
     /// where no later hotkey press can start a turn.
     private func resetIfStillActive(_ captureID: UUID) {
@@ -557,14 +558,21 @@ public actor VoiceSession {
         // hotkey release then must not announce "finishing model preparation".
         if phase == .preparing, activeCaptureID != nil {
             releaseRequested = true
+            let isOpeningMicrophone = openingCaptureID == activeCaptureID
             publish(
                 .init(
                     phase: .finalizing,
                     transcript: assembler.transcript.text,
-                    message: "Finishing model preparation…",
+                    message: isOpeningMicrophone
+                        ? "Closing the microphone…" : "Finishing model preparation…",
                     isConnectedPlanning: isPlanningDestination
                 )
             )
+            // Nothing has been recorded yet, and nothing said from now on may be.
+            if isOpeningMicrophone {
+                openingCaptureID = nil
+                await recognizer.cancel()
+            }
             return
         }
         guard phase == .listening, destination != nil else { return }
@@ -745,8 +753,12 @@ public actor VoiceSession {
             reset(message: "Speech model ready · hold the hotkey again", connected: connected)
             return
         }
-        let stream = try await recognizer.start()
-        try ensureActive(captureID)
+        guard let stream = try await openMicrophone(captureID: captureID) else {
+            reset(
+                message: "The microphone was not ready yet · hold the hotkey again",
+                connected: connected)
+            return
+        }
         phase = .listening
         publish(
             .init(
@@ -767,9 +779,23 @@ public actor VoiceSession {
                 await self?.recordRecognitionError(error, captureID: captureID)
             }
         }
-        if releaseRequested {
-            await endCapture()
-        }
+    }
+
+    /// Returns nil when the hotkey was released before the microphone delivered audio.
+    /// What it records after that is not for Voice to hear.
+    private func openMicrophone(
+        captureID: UUID
+    ) async throws -> AsyncThrowingStream<TranscriptEvent, Error>? {
+        openingCaptureID = captureID
+        defer { if openingCaptureID == captureID { openingCaptureID = nil } }
+        do {
+            let stream = try await recognizer.start()
+            try ensureActive(captureID)
+            if openingCaptureID == captureID, !releaseRequested { return stream }
+            await recognizer.cancel()
+        } catch is CancellationError where openingCaptureID != captureID {}
+        try ensureActive(captureID)
+        return nil
     }
 
     private func receive(_ event: TranscriptEvent, captureID: UUID) {

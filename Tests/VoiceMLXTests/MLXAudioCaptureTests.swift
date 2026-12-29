@@ -1,212 +1,63 @@
 import AVFAudio
 import Foundation
+import Synchronization
+import VoiceAudio
 import XCTest
 
 @testable import VoiceMLX
 
 final class MLXAudioCaptureTests: XCTestCase {
-    func testStereoInputDownmixPreservesRightChannelAudio() throws {
-        let inputFormat = try XCTUnwrap(
-            AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: 48_000,
-                channels: 2,
-                interleaved: false
-            )
-        )
-        let outputFormat = try XCTUnwrap(
-            AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: 16_000,
-                channels: 1,
-                interleaved: false
-            )
-        )
-        let input = try XCTUnwrap(
-            AVAudioPCMBuffer(pcmFormat: inputFormat, frameCapacity: 480)
-        )
-        input.frameLength = 480
-        let channels = try XCTUnwrap(input.floatChannelData)
-        for frame in 0..<Int(input.frameLength) {
-            channels[0][frame] = 0
-            channels[1][frame] = 1
-        }
-        let converter = try XCTUnwrap(
-            AVAudioConverter(from: inputFormat, to: outputFormat)
-        )
-        converter.downmix = inputFormat.channelCount > outputFormat.channelCount
+    func testAudioHeardBeforeAFailureIsKept() throws {
+        let heard = try MLXAudioRecording(onFailure: { _ in })
+        heard.append(try buffer(rate: 16_000, seconds: 0.5, level: 0.5))
+        heard.fail(MicrophoneError.lost)
+        heard.append(try buffer(rate: 16_000, seconds: 0.5, level: 0.5))
+        XCTAssertEqual(try heard.audio().duration, 0.5, accuracy: 0.01)
 
-        let output = try MLXAudioCapture.convert(
-            input,
-            using: converter,
-            outputFormat: outputFormat
-        )
-        let samples = try MLXAudioCapture.monoSamples(from: output)
-
-        XCTAssertFalse(samples.isEmpty)
-        XCTAssertGreaterThan(samples.map(abs).max() ?? 0, 0.1)
-    }
-
-    func testUnspecifiedCoreAudioFailureRecreatesEngineAndRetriesOnce() throws {
-        var attempts = 0
-        var recoveries = 0
-
-        let result: String = try MLXAudioCapture.startWithOneRecovery(
-            start: {
-                attempts += 1
-                if attempts == 1 {
-                    throw unspecifiedCoreAudioError
-                }
-                return "started"
-            },
-            recover: {
-                recoveries += 1
-            }
-        )
-
-        XCTAssertEqual(result, "started")
-        XCTAssertEqual(attempts, 2)
-        XCTAssertEqual(recoveries, 1)
-    }
-
-    func testRepeatedUnspecifiedCoreAudioFailureUsesActionableError() {
-        var attempts = 0
-
-        XCTAssertThrowsError(
-            try MLXAudioCapture.startWithOneRecovery(
-                start: {
-                    attempts += 1
-                    throw unspecifiedCoreAudioError
-                },
-                recover: {}
-            ) as Void
-        ) { error in
-            guard case MLXSpeechRecognizerError.audioEngineUnavailable = error else {
+        let heardNothing = try MLXAudioRecording(onFailure: { _ in })
+        heardNothing.fail(MicrophoneError.lost)
+        XCTAssertThrowsError(try heardNothing.audio()) { error in
+            guard case MicrophoneError.lost = error else {
                 return XCTFail("Unexpected error: \(error)")
             }
         }
-
-        XCTAssertEqual(attempts, 2)
     }
 
-    func testOtherAudioFailureIsNotRetried() {
-        let originalError = NSError(
-            domain: "com.apple.coreaudio.avfaudio",
-            code: -10_877
-        )
-        var attempts = 0
-        var recoveries = 0
+    /// Each tenth of a second has a level of its own, so the end shows where it was cut.
+    func testTheTimeLimitIsExactAndReportedOnce() throws {
+        for rate in [16_000.0, 48_000] {
+            let failures = Mutex(0)
+            let recording = try MLXAudioRecording(
+                maximumDuration: 1.05, onFailure: { _ in failures.withLock { $0 += 1 } })
+            for tenth in 0..<15 {
+                recording.append(
+                    try buffer(rate: rate, seconds: 0.1, level: Float(tenth) / 20))
+            }
 
-        XCTAssertThrowsError(
-            try MLXAudioCapture.startWithOneRecovery(
-                start: {
-                    attempts += 1
-                    throw originalError
-                },
-                recover: {
-                    recoveries += 1
-                }
-            ) as Void
-        ) { error in
-            XCTAssertEqual(error as NSError, originalError)
+            XCTAssertEqual(failures.withLock { $0 }, 1)
+            let samples = try recording.audio().samples
+            XCTAssertEqual(samples.count, 16_800)
+            XCTAssertEqual(samples.last ?? 0, 0.5, accuracy: 0.05)
         }
-
-        XCTAssertEqual(attempts, 1)
-        XCTAssertEqual(recoveries, 0)
     }
 
-    private var unspecifiedCoreAudioError: NSError {
-        NSError(
-            domain: "com.apple.coreaudio.avfaudio",
-            code: 2_003_329_396
-        )
+    /// The converter holds back the last 10 ms until it is told that nothing follows.
+    func testTheEndOfARecordingIsKept() throws {
+        let recording = try MLXAudioRecording(onFailure: { _ in })
+        for _ in 0..<5 {
+            recording.append(try buffer(rate: 48_000, seconds: 0.1, level: 0.5))
+        }
+        XCTAssertEqual(try recording.audio().duration, 0.5, accuracy: 0.001)
     }
 
-    func testAudioHeardBeforeAFailureIsKept() throws {
-        let failure = MLXSpeechRecognizerError.audioDeviceChanged
-        let audio = try MLXAudioCapture.audio(
-            from: [[0.1, 0.2], [0.3]], sampleRate: 16_000, endedBy: failure)
-        XCTAssertEqual(audio.samples, [0.1, 0.2, 0.3])
-        XCTAssertThrowsError(
-            try MLXAudioCapture.audio(from: [], sampleRate: 16_000, endedBy: failure))
-    }
-
-    // MARK: - Configuration-change race guards
-
-    func testConfigurationChangeMidCaptureFailsSession() {
-        XCTAssertTrue(
-            MLXAudioCapture.shouldFailSessionOnConfigurationChange(
-                notifiedEngineIsCurrent: true,
-                isEngineStarted: true,
-                isStopping: false,
-                hasActiveGeneration: true,
-                hasTerminalError: false
-            )
-        )
-    }
-
-    func testConfigurationChangeDuringFailedStartAttemptIsIgnored() {
-        // Capture state (generation, failure handler) is installed before
-        // engine.start(); a notification racing a start that then throws must
-        // not fail the session the recovery retry is about to establish.
-        XCTAssertFalse(
-            MLXAudioCapture.shouldFailSessionOnConfigurationChange(
-                notifiedEngineIsCurrent: true,
-                isEngineStarted: false,
-                isStopping: false,
-                hasActiveGeneration: true,
-                hasTerminalError: false
-            )
-        )
-    }
-
-    func testConfigurationChangeFromReplacedEngineIsIgnored() {
-        // An in-flight delivery for the engine that recovery discarded must
-        // not cancel the fresh session running on the replacement engine.
-        XCTAssertFalse(
-            MLXAudioCapture.shouldFailSessionOnConfigurationChange(
-                notifiedEngineIsCurrent: false,
-                isEngineStarted: true,
-                isStopping: false,
-                hasActiveGeneration: true,
-                hasTerminalError: false
-            )
-        )
-    }
-
-    func testConfigurationChangeWhileStoppingIsIgnored() {
-        XCTAssertFalse(
-            MLXAudioCapture.shouldFailSessionOnConfigurationChange(
-                notifiedEngineIsCurrent: true,
-                isEngineStarted: true,
-                isStopping: true,
-                hasActiveGeneration: true,
-                hasTerminalError: false
-            )
-        )
-    }
-
-    func testConfigurationChangeWithoutActiveSessionIsIgnored() {
-        XCTAssertFalse(
-            MLXAudioCapture.shouldFailSessionOnConfigurationChange(
-                notifiedEngineIsCurrent: true,
-                isEngineStarted: true,
-                isStopping: false,
-                hasActiveGeneration: false,
-                hasTerminalError: false
-            )
-        )
-    }
-
-    func testConfigurationChangeAfterTerminalErrorIsIgnored() {
-        XCTAssertFalse(
-            MLXAudioCapture.shouldFailSessionOnConfigurationChange(
-                notifiedEngineIsCurrent: true,
-                isEngineStarted: true,
-                isStopping: false,
-                hasActiveGeneration: true,
-                hasTerminalError: true
-            )
-        )
+    private func buffer(rate: Double, seconds: Double, level: Float) throws -> AVAudioPCMBuffer {
+        let format = try XCTUnwrap(
+            AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1))
+        let frames = AVAudioFrameCount(rate * seconds)
+        let buffer = try XCTUnwrap(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+        buffer.frameLength = frames
+        try XCTUnwrap(buffer.floatChannelData).pointee.update(
+            repeating: level, count: Int(frames))
+        return buffer
     }
 }

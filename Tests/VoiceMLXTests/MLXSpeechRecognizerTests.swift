@@ -1,5 +1,6 @@
 import AVFAudio
 import Foundation
+import VoiceAudio
 import VoiceCore
 import XCTest
 
@@ -191,12 +192,12 @@ final class MLXSpeechRecognizerTests: XCTestCase {
             try await recognizer.prepare(contextualStrings: [])
             let stream = try await recognizer.start()
 
-            capture.fail(with: MLXSpeechRecognizerError.audioDeviceChanged)
+            capture.fail(with: MicrophoneError.lost)
             var heard: [String] = []
             do {
                 for try await event in stream { heard.append(event.text) }
                 XCTFail("Expected the transcript stream to report the capture failure")
-            } catch MLXSpeechRecognizerError.audioDeviceChanged {}
+            } catch MicrophoneError.lost {}
 
             XCTAssertEqual(heard, expected)
             try await recognizer.stop()
@@ -204,6 +205,30 @@ final class MLXSpeechRecognizerTests: XCTestCase {
             _ = try await recognizer.start()
             await recognizer.cancel()
         }
+    }
+
+    /// The first start gets its microphone, but only notices that it was cancelled once the
+    /// next recording has begun.
+    func testACancelledStartLeavesTheNextRecordingAlone() async throws {
+        let capture = LateCapture()
+        let recognizer = MLXSpeechRecognizer(
+            model: .qwenSmall, capture: capture, decoder: TestDecoder(text: "second"))
+        try await recognizer.prepare(contextualStrings: [])
+        let first = Task { try await recognizer.start() }
+        await capture.firstStarted.wait()
+        await recognizer.cancel()
+        let stream = try await recognizer.start()
+
+        await capture.releaseFirst.open()
+        do {
+            _ = try await first.value
+            XCTFail("Expected the first start to be cancelled")
+        } catch is CancellationError {}
+
+        try await recognizer.stop()
+        var heard: [String] = []
+        for try await event in stream { heard.append(event.text) }
+        XCTAssertEqual(heard, ["second"])
     }
 
     func testMonoSampleExtractionCopiesFloatBuffer() throws {
@@ -225,7 +250,7 @@ final class MLXSpeechRecognizerTests: XCTestCase {
         channel[2] = 0.75
 
         XCTAssertEqual(
-            try MLXAudioCapture.monoSamples(from: buffer),
+            try MLXAudioRecording.monoSamples(from: buffer),
             [-0.5, 0, 0.75]
         )
     }
@@ -256,6 +281,37 @@ private final class TestCapture: MLXAudioCapturing, @unchecked Sendable {
         wasCancelled = true
         isRunning = false
     }
+}
+
+/// Its first start returns only when told to.
+private final class LateCapture: MLXAudioCapturing, @unchecked Sendable {
+    let firstStarted = AsyncGate()
+    let releaseFirst = AsyncGate()
+    private let lock = NSLock()
+    private var starts = 0
+    private var isRunning = false
+
+    func start(onFailure _: @escaping @Sendable (Error) -> Void) async throws {
+        let isFirst = lock.withLock {
+            starts += 1
+            isRunning = true
+            return starts == 1
+        }
+        guard isFirst else { return }
+        await firstStarted.open()
+        await releaseFirst.wait()
+    }
+
+    func stop() throws -> MLXCapturedAudio {
+        try lock.withLock {
+            guard isRunning else { throw MLXSpeechRecognizerError.notRunning }
+            isRunning = false
+            return MLXCapturedAudio(
+                samples: [Float](repeating: 0.25, count: 1_600), sampleRate: 16_000)
+        }
+    }
+
+    func cancel() { lock.withLock { isRunning = false } }
 }
 
 private actor TestDecoder: MLXSpeechDecoding {

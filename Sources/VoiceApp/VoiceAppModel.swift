@@ -512,6 +512,9 @@ final class VoiceAppModel {
             )
             for await _ in sleeps {
                 guard let self else { return }
+                // A key let go during sleep goes unnoticed, and the recording would go on
+                // after it.
+                hotkey.releaseHeldKey()
                 unloadMLXResourcesForSleep()
             }
         }
