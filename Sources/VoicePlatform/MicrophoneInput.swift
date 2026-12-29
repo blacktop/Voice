@@ -9,16 +9,14 @@ import VoiceAudio
 /// Speech.framework on macOS 27 (filed with Apple; the initializer itself is
 /// not deprecated — only `AnalyzerInput.buffer` is).
 /// Swift forbids `@available` on stored properties, so the converter
-/// is held as `AnyObject` and cast at each use. The lock serializes the capture
-/// thread's `convert` against `flush` on stop, since the converter buffers
-/// samples across calls.
+/// is held as `AnyObject` and cast at each use. It has no lock: only
+/// `AnalyzerFeed` uses it, one call at a time.
 ///
 /// Only the async `AnalyzerInputConverter.converter(compatibleWith:)` factory
 /// may be used: the synchronous `init(analyzerFormat:)` never returns on
 /// macOS 27 beta 4.
 final class AnalyzerInputConversion: @unchecked Sendable {
     private let converter: AnyObject
-    private let lock = NSLock()
 
     @available(macOS 27, *)
     private init(converter: AnalyzerInputConverter) {
@@ -34,12 +32,10 @@ final class AnalyzerInputConversion: @unchecked Sendable {
         )
     }
 
-    func convert(_ buffer: AVAudioPCMBuffer, at time: AVAudioTime?) throws -> [AnalyzerInput] {
+    func convert(_ buffer: AVAudioPCMBuffer) throws -> [AnalyzerInput] {
         guard #available(macOS 27, *), let converter = converter as? AnalyzerInputConverter
         else { return [] }
-        lock.lock()
-        defer { lock.unlock() }
-        return try converter.convert(buffer, at: time)
+        return try converter.convert(buffer, at: nil)
     }
 
     /// Drains samples the converter is holding for resampling. Without this the
@@ -47,8 +43,6 @@ final class AnalyzerInputConversion: @unchecked Sendable {
     func flush() throws -> [AnalyzerInput] {
         guard #available(macOS 27, *), let converter = converter as? AnalyzerInputConverter
         else { return [] }
-        lock.lock()
-        defer { lock.unlock() }
         return try converter.flush()
     }
 }
@@ -124,7 +118,7 @@ final class AnalyzerFeed: @unchecked Sendable {
         do {
             let inputs =
                 if let inputConversion {
-                    try inputConversion.convert(buffer, at: nil)
+                    try inputConversion.convert(buffer)
                 } else {
                     try legacyConverter.convert(buffer).map(Self.makeAnalyzerInput)
                 }

@@ -85,7 +85,7 @@ final class MLXAudioRecording: @unchecked Sendable {
     func append(_ buffer: AVAudioPCMBuffer) {
         guard failure == nil else { return }
         do {
-            guard keep(try Self.samples(in: converter.convert(buffer))) else {
+            guard try keep(converter.convert(buffer)) else {
                 throw MLXSpeechRecognizerError.audioDurationLimit(maximumDuration)
             }
         } catch {
@@ -103,7 +103,7 @@ final class MLXAudioRecording: @unchecked Sendable {
     /// heard nothing reports why it ended.
     func audio() throws -> MLXCapturedAudio {
         do {
-            _ = keep(try Self.samples(in: converter.finish()))
+            _ = try keep(converter.finish())
         } catch {
             Self.logger.error(
                 "the end of a recording was lost: \(error.localizedDescription, privacy: .public)")
@@ -114,14 +114,11 @@ final class MLXAudioRecording: @unchecked Sendable {
     }
 
     /// Returns false when the time limit cuts some of it off.
-    private func keep(_ heard: [Float]) -> Bool {
+    private func keep(_ buffers: [AVAudioPCMBuffer]) throws -> Bool {
+        let heard = try buffers.flatMap(Self.monoSamples(from:))
         let room = Int(maximumDuration * sampleRate) - samples.count
         samples.append(contentsOf: heard.prefix(room))
         return heard.count <= room
-    }
-
-    private static func samples(in buffers: [AVAudioPCMBuffer]) throws -> [Float] {
-        try buffers.flatMap(monoSamples(from:))
     }
 
     static func monoSamples(from buffer: AVAudioPCMBuffer) throws -> [Float] {

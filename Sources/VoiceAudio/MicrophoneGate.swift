@@ -90,23 +90,4 @@ extension AVAudioPCMBuffer {
             .suffix(Int(format.sampleRate / 100))
             .contains { abs($0) > 0.000_01 }
     }
-
-    /// The average of all channels. `AVAudioConverter` cannot do this for more than two:
-    /// it turns the inputs of an audio interface into silence.
-    public func mixedToMono() -> AVAudioPCMBuffer {
-        guard format.channelCount > 1, let input = floatChannelData,
-            let mono = AVAudioFormat(
-                standardFormatWithSampleRate: format.sampleRate, channels: 1),
-            let buffer = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: frameLength),
-            let output = buffer.floatChannelData?.pointee
-        else { return self }
-        buffer.frameLength = frameLength
-        let channels = Int(format.channelCount)
-        for frame in 0..<Int(frameLength) {
-            var sum: Float = 0
-            for channel in 0..<channels { sum += input[channel][frame * stride] }
-            output[frame] = sum / Float(channels)
-        }
-        return buffer
-    }
 }

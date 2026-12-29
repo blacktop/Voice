@@ -48,41 +48,16 @@ enum MLXAudioFileLoader {
             throw MLXAudioFileLoaderError.empty(name)
         }
 
-        let source = sourceBuffer.mixedToMono()
-        guard
-            let outputFormat = AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: sampleRate,
-                channels: 1,
-                interleaved: false
-            ),
-            let converter = AVAudioConverter(from: source.format, to: outputFormat)
-        else {
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1)
+        else { throw MLXAudioFileLoaderError.conversionFailed(name) }
+        let samples: [Float]
+        do {
+            let converter = CaptureConverter(to: format)
+            let buffers = try converter.convert(sourceBuffer) + converter.finish()
+            samples = try buffers.flatMap(MLXAudioRecording.monoSamples(from:))
+        } catch {
             throw MLXAudioFileLoaderError.conversionFailed(name)
         }
-
-        let ratio = sampleRate / file.processingFormat.sampleRate
-        let convertedFrames = (Double(sourceBuffer.frameLength) * ratio).rounded(.up)
-        let capacity = AVAudioFrameCount(convertedFrames) + 32
-        guard let output = AVAudioPCMBuffer(pcmFormat: outputFormat, frameCapacity: capacity) else {
-            throw MLXAudioFileLoaderError.conversionFailed(name)
-        }
-
-        var supplied = false
-        var conversionError: NSError?
-        let status = converter.convert(to: output, error: &conversionError) { _, inputStatus in
-            if supplied {
-                inputStatus.pointee = .endOfStream
-                return nil
-            }
-            supplied = true
-            inputStatus.pointee = .haveData
-            return source
-        }
-        guard conversionError == nil, status != .error else {
-            throw MLXAudioFileLoaderError.conversionFailed(name)
-        }
-        let samples = try MLXAudioRecording.monoSamples(from: output)
         guard !samples.isEmpty else {
             throw MLXAudioFileLoaderError.empty(name)
         }

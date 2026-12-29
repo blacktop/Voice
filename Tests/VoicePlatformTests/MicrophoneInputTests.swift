@@ -13,18 +13,7 @@ final class MicrophoneInputTests: XCTestCase {
             ProcessInfo.processInfo.operatingSystemVersion.majorVersion >= 27,
             "AnalyzerInput.init(buffer:) is deprecated and traps on macOS 27"
         )
-        let format = try XCTUnwrap(
-            AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: 16_000,
-                channels: 1,
-                interleaved: false
-            )
-        )
-        let buffer = try XCTUnwrap(
-            AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 342)
-        )
-        buffer.frameLength = 342
+        let buffer = Self.silentBuffer(frames: 342, rate: 16_000)
 
         let input = AnalyzerFeed.makeAnalyzerInput(buffer: buffer)
 
@@ -40,23 +29,7 @@ final class MicrophoneInputTests: XCTestCase {
         }
         let conversion = try await Self.makeConversion()
 
-        let micFormat = try XCTUnwrap(
-            AVAudioFormat(
-                commonFormat: .pcmFormatFloat32,
-                sampleRate: 48_000,
-                channels: 1,
-                interleaved: false
-            )
-        )
-        let buffer = try XCTUnwrap(
-            AVAudioPCMBuffer(pcmFormat: micFormat, frameCapacity: 4_800)
-        )
-        buffer.frameLength = 4_800
-        if let channel = buffer.floatChannelData {
-            for frame in 0..<4_800 { channel.pointee[frame] = 0 }
-        }
-
-        let inputs = try conversion.convert(buffer, at: nil)
+        let inputs = try conversion.convert(Self.silentBuffer(frames: 4_800))
         XCTAssertFalse(inputs.isEmpty, "converter produced no analyzer inputs")
         let analyzerFormat = try XCTUnwrap(inputs.first?.bufferFormat)
         XCTAssertEqual(analyzerFormat.sampleRate, 16_000)
@@ -73,7 +46,7 @@ final class MicrophoneInputTests: XCTestCase {
         let conversion = try await Self.makeConversion()
         // A frame count that does not divide evenly into the analyzer's rate
         // leaves a remainder in the resampler for flush() to drain.
-        _ = try conversion.convert(Self.silentBuffer(frames: 999), at: nil)
+        _ = try conversion.convert(Self.silentBuffer(frames: 999))
         let drained = try conversion.flush()
         XCTAssertFalse(drained.isEmpty, "flush produced no audio; the tail would be lost")
     }
@@ -105,32 +78,6 @@ final class MicrophoneInputTests: XCTestCase {
             seconds += Double(piece.buffer.frameLength) / piece.bufferFormat.sampleRate
         }
         XCTAssertEqual(seconds, 3, accuracy: 0.01)
-    }
-
-    /// The conversion is documented as serialising the capture thread's
-    /// convert() against flush() on stop. Removing the lock must be visible.
-    func testAnalyzerInputConversionSurvivesConcurrentConvertAndFlush() async throws {
-        guard #available(macOS 27, *) else {
-            throw XCTSkip("AnalyzerInputConverter requires macOS 27")
-        }
-        let conversion = try await Self.makeConversion()
-        await withTaskGroup(of: Void.self) { group in
-            for _ in 0..<8 {
-                group.addTask {
-                    for _ in 0..<20 {
-                        _ = try? conversion.convert(Self.silentBuffer(frames: 512), at: nil)
-                    }
-                }
-                group.addTask {
-                    for _ in 0..<20 {
-                        _ = try? conversion.flush()
-                    }
-                }
-            }
-        }
-        // Reaching here without a crash or trap is the assertion; the converter
-        // keeps mutable resampler state that is not thread-safe on its own.
-        XCTAssertNoThrow(try conversion.flush())
     }
 
     func testFlushFailureFinishesInputStreamWithError() async {
@@ -186,13 +133,6 @@ final class MicrophoneInputTests: XCTestCase {
             for frame in 0..<Int(frames) { channel.pointee[frame] = 0 }
         }
         return buffer
-    }
-
-    func testRoundedConvertedBufferCanOutlastNextSourceTimestamp() {
-        let convertedBufferEnd = 342.0 / 16_000.0
-        let nextSourceTimestamp = 1_024.0 / 48_000.0
-
-        XCTAssertLessThan(nextSourceTimestamp, convertedBufferEnd)
     }
 }
 

@@ -48,7 +48,7 @@ public actor Microphone {
         let start = SuspendingClock.now
         var isReady = false
         var source: (any MicrophoneSource)?
-        /// When the capture fails unless audio arrives; nil while audio is arriving.
+        /// When the capture fails unless audio arrives; nil once the microphone is heard.
         var deadline: SuspendingClock.Instant?
         /// When audio was last heard before the wait for it began.
         var lastHeard = SuspendingClock.now

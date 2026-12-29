@@ -512,7 +512,7 @@ public actor VoiceSession {
             try await beginCapture(
                 mode: mode,
                 connected: false,
-                reservedCaptureID: captureID
+                captureID: captureID
             )
         } catch is CancellationError {
             resetIfStillActive(captureID)
@@ -535,7 +535,7 @@ public actor VoiceSession {
             try await beginCapture(
                 mode: mode,
                 connected: true,
-                reservedCaptureID: captureID
+                captureID: captureID
             )
         } catch is CancellationError {
             resetIfStillActive(captureID)
@@ -722,16 +722,9 @@ public actor VoiceSession {
     private func beginCapture(
         mode: CleanupMode,
         connected: Bool,
-        reservedCaptureID: UUID? = nil
+        captureID: UUID
     ) async throws {
-        let captureID: UUID
-        if let reservedCaptureID {
-            try ensureActive(reservedCaptureID)
-            captureID = reservedCaptureID
-        } else {
-            captureID = UUID()
-            activeCaptureID = captureID
-        }
+        try ensureActive(captureID)
         self.mode = mode
         assembler.reset()
         recognitionError = nil

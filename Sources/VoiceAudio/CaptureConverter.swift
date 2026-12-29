@@ -1,7 +1,7 @@
 import AVFAudio
 import Foundation
 
-/// Converts the audio of one capture to one format, also when the microphone changes
+/// Converts the audio of one capture to one mono format, also when the microphone changes
 /// format on the way.
 public final class CaptureConverter {
     enum ConversionError: LocalizedError {
@@ -24,6 +24,7 @@ public final class CaptureConverter {
     public init(to outputFormat: AVAudioFormat) { self.outputFormat = outputFormat }
 
     public func convert(_ buffer: AVAudioPCMBuffer) throws -> [AVAudioPCMBuffer] {
+        let buffer = buffer.mixedToMono()
         var output: [AVAudioPCMBuffer] = []
         if converter?.inputFormat != buffer.format {
             output = try finish()
@@ -76,5 +77,27 @@ public final class CaptureConverter {
             status.pointee = buffer == nil ? statusWhenEmpty : .haveData
             return buffer
         }
+    }
+}
+
+extension AVAudioPCMBuffer {
+    /// The average of all channels. `AVAudioConverter` cannot do this for more than two:
+    /// it turns the inputs of an audio interface into silence.
+    func mixedToMono() -> AVAudioPCMBuffer {
+        guard format.channelCount > 1, let input = floatChannelData,
+            let mono = AVAudioFormat(
+                standardFormatWithSampleRate: format.sampleRate, channels: 1),
+            let buffer = AVAudioPCMBuffer(pcmFormat: mono, frameCapacity: frameLength),
+            let output = buffer.floatChannelData?.pointee
+        else { return self }
+        buffer.frameLength = frameLength
+        let channels = Int(format.channelCount)
+        let stride = stride
+        for frame in 0..<Int(frameLength) {
+            var sum: Float = 0
+            for channel in 0..<channels { sum += input[channel][frame * stride] }
+            output[frame] = sum / Float(channels)
+        }
+        return buffer
     }
 }

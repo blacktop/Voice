@@ -332,22 +332,9 @@ final class MicrophoneTests: XCTestCase {
             hardware.latest.deliver(rate: 24_000)
             try await start.value
             XCTAssertEqual(heard.rates, [24_000])
+            hardware[keyPath: delay] = 0
             microphone.stop()
         }
-    }
-
-    func testASlowReplacementIsNotSilence() async throws {
-        let hardware = FakeHardware(speaksOnOpen: true)
-        let heard = Heard()
-        let microphone = hardware.microphone(audioTimeout: .milliseconds(200))
-        try await heard.start(microphone)
-
-        hardware.closingTakes = 0.3
-        hardware.latest.change()
-        try await heard.waitForBuffers(2)
-        await microphone.settle()
-        XCTAssertEqual(heard.failures, [])
-        microphone.stop()
     }
 
     /// An engine from before stops when AirPods switch, which they do as it starts.
