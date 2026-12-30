@@ -85,20 +85,18 @@ final class MicrophoneTests: XCTestCase {
         for (name, first, replacement) in [
             ("no buffers", leftover, []), ("only discarded audio", silence, leftover),
         ] {
-            let hardware = FakeHardware()
+            let isFirst = Atomic(true)
+            let hardware = FakeHardware(duringOpen: { source in
+                guard isFirst.exchange(false, ordering: .relaxed) else {
+                    return source.deliver(levels: replacement, windowsPerBuffer: 3)
+                }
+                source.deliver(levels: first, windowsPerBuffer: 10)
+                source.change()
+            })
             hardware.needsLink = true
-            let microphone = hardware.microphone(audioTimeout: .milliseconds(200))
-            defer { microphone.stop() }
-            let heard = Heard()
-            let start = Task { try await heard.start(microphone) }
-            try await hardware.waitForSources(1)
-            hardware.latest.deliver(levels: first, windowsPerBuffer: 10)
-            hardware.latest.change()
-            try await hardware.waitForSources(2)
-            hardware.latest.deliver(levels: replacement, windowsPerBuffer: 3)
+            let microphone = hardware.microphone(audioTimeout: .milliseconds(100))
 
-            await assertThrows(.unavailable) { try await start.value }
-            XCTAssertFalse(heard.hasStarted, name)
+            await assertThrows(.unavailable) { try await Heard().start(microphone) }
             XCTAssertEqual(hardware.sources.count, 2, name)
         }
     }
@@ -143,29 +141,20 @@ final class MicrophoneTests: XCTestCase {
     }
 
     func testAMutedMicrophoneStartsAndSurvivesAHardwareChange() async throws {
-        let hardware = FakeHardware(speaksOnOpen: true)
+        let hardware = FakeHardware(duringOpen: { source in
+            source.deliver(levels: .init(repeating: -.infinity, count: 20), windowsPerBuffer: 3)
+        })
         hardware.needsLink = true
         let heard = Heard()
-        let microphone = hardware.microphone(audioTimeout: .milliseconds(200))
-        let start = Task { try await heard.start(microphone) }
+        let microphone = hardware.microphone(audioTimeout: .milliseconds(100))
+        try await heard.start(microphone)
 
-        for sources in 1...2 {
-            try await hardware.waitForSources(sources)
-            for _ in 0..<40 {
-                // Faster than real time, so that the discarded 150 ms are over well before
-                // the timeout, even on a busy Mac.
-                hardware.latest.deliver(
-                    levels: [-.infinity, -.infinity, -.infinity], windowsPerBuffer: 3)
-                try await Task.sleep(for: .milliseconds(10))
-            }
-            XCTAssertTrue(heard.hasStarted)
-            XCTAssertEqual(heard.failures, [])
-            XCTAssertEqual(hardware.sources.count, sources)
-            if sources == 1 { hardware.latest.change() }
-        }
-        try await start.value
-        // It is still opened again when it stops without notice.
-        try await hardware.waitForSources(3)
+        // No more audio comes, so the second source is open by now.
+        await microphone.settle()
+        hardware.latest.change()
+        // The third is muted too, and is opened again when it stops without notice.
+        try await hardware.waitForSources(4)
+        XCTAssertEqual(heard.failures, [])
         microphone.stop()
     }
 
@@ -222,15 +211,26 @@ final class MicrophoneTests: XCTestCase {
     }
 
     func testAMicrophoneThatKeepsSpeakingIsLeftAlone() async throws {
-        let hardware = FakeHardware(speaksOnOpen: true)
-        let microphone = hardware.microphone(audioTimeout: .milliseconds(200))
-        try await Heard().start(microphone)
-        for _ in 0..<60 {
-            hardware.latest.deliver(rate: 48_000)
-            try await Task.sleep(for: .milliseconds(10))
+        for (name, needsLink) in [("built-in", false), ("muted Bluetooth", true)] {
+            let hardware = FakeHardware(duringOpen: { source in
+                source.deliver(levels: .init(repeating: -.infinity, count: 20), windowsPerBuffer: 3)
+            })
+            hardware.needsLink = needsLink
+            let microphone = hardware.microphone(audioTimeout: .seconds(1))
+            let speaking = Task {
+                while !Task.isCancelled {
+                    hardware.sources.last?.deliver(rate: 48_000)
+                    try? await Task.sleep(for: .milliseconds(10))
+                }
+            }
+            defer {
+                speaking.cancel()
+                microphone.stop()
+            }
+            try await Heard().start(microphone)
+            try await Task.sleep(for: .milliseconds(1_500))
+            XCTAssertEqual(hardware.sources.count, 1, name)
         }
-        XCTAssertEqual(hardware.sources.count, 1)
-        microphone.stop()
     }
 
     func testAudioFromASourceThatFailedToOpenIsIgnored() async throws {
@@ -427,9 +427,9 @@ final class MicrophoneTests: XCTestCase {
     func testTimeSpentInCoreAudioBeforeTheFirstAudioIsNotSilence() async throws {
         for delay in [\FakeHardware.closingTakes, \.openingTakes] {
             let hardware = FakeHardware()
-            hardware[keyPath: delay] = 0.3
+            hardware[keyPath: delay] = 1.1
             let heard = Heard()
-            let microphone = hardware.microphone(audioTimeout: .milliseconds(200))
+            let microphone = hardware.microphone(audioTimeout: .seconds(1))
             let start = Task { try await heard.start(microphone) }
             try await hardware.waitForSources(1)
             hardware.latest.change()
@@ -480,8 +480,7 @@ final class MicrophoneTests: XCTestCase {
     func testStopDuringARecoveryEndsIt() async throws {
         let hardware = FakeHardware(speaksOnOpen: true)
         let heard = Heard()
-        let microphone = hardware.microphone(
-            audioTimeout: .milliseconds(100), retryInterval: .milliseconds(10))
+        let microphone = hardware.microphone(retryInterval: .milliseconds(10))
         try await heard.start(microphone)
         hardware.failingOpens = .max
         hardware.latest.change()
