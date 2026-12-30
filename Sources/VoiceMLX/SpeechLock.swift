@@ -46,7 +46,7 @@ public enum SpeechLock {
     /// `onContended` fires only when the lock is actually taken, so an
     /// uncontended call stays silent. A `.wait` acquisition blocks the calling
     /// thread, which suits a command-line caller with nothing else to run; an
-    /// interactive caller should prefer `.skip`.
+    /// interactive caller should prefer `withLockWhenFree`.
     @discardableResult
     public static func withLock(
         at url: URL = defaultURL,
@@ -76,6 +76,16 @@ public enum SpeechLock {
         }
         try await body()
         return true
+    }
+
+    /// Runs `body` once nothing else holds the lock. Unlike `.wait` this blocks no
+    /// thread and ends when cancelled, but callers do not get the lock in order.
+    public static func withLockWhenFree(
+        at url: URL = defaultURL, body: () async throws -> Void
+    ) async throws {
+        while try await !withLock(at: url, whenBusy: .skip, body: body) {
+            try await Task.sleep(for: .milliseconds(100))
+        }
     }
 
     /// Opens the lock file, creating it and its directory when absent.

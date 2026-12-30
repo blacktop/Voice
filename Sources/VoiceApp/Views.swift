@@ -19,6 +19,10 @@ struct VoiceMenuView: View {
                     systemImage: "exclamationmark.triangle.fill")
             }
             Divider()
+            if model.isSpeaking {
+                Button("Stop Speaking", role: .cancel) { model.speechScheduler.stopSpeaking() }
+                Divider()
+            }
             if model.mlxBenchmarkPhase == .recording {
                 Button(
                     "Stop and compare \(model.downloadedMLXBenchmarkModels.count) MLX models"
@@ -44,15 +48,6 @@ struct VoiceMenuView: View {
                 activateApp()
                 openWindow(id: "planning")
                 model.requestPlanningWindowReveal()
-            }
-            if model.isSpeakingPlanningResponse {
-                Button("Stop Speaking", role: .cancel) {
-                    model.stopSpeaking()
-                }
-                .help("Stop the spoken response without disconnecting the planning agent.")
-                .accessibilityHint(
-                    "Stops audio playback and keeps the planning agent connected."
-                )
             }
             Button("Cancel current turn", role: .destructive) {
                 model.cancel()

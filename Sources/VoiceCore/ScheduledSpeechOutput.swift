@@ -37,9 +37,10 @@ public actor ScheduledSpeechOutput: SpeechOutputting {
         }
     }
 
+    /// Every caller waits until the speech has ended, even if another one has
+    /// already stopped it.
     public func stopImmediately() async {
         let task = current?.task
-        current = nil
         task?.cancel()
         _ = await task?.result
     }

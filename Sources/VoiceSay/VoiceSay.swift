@@ -430,6 +430,7 @@ struct VoiceSay: AsyncParsableCommand {
                         body: body)
                     switch outcome {
                     case .spoke: break
+                    case .stopped: if !quiet { note("stopped from Voice's menu") }
                     case .busy: if !quiet { note(busyMessage) }
                     case .unavailable: try await body()
                     }

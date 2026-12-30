@@ -60,6 +60,61 @@ final class SpeechSchedulerTests: XCTestCase {
         XCTAssertEqual(message.cancellations, 1)
     }
 
+    func testAStoppedMessageDoesNotComeBack() async throws {
+        let scheduler = SpeechScheduler(limit: 8)
+        let current = FakeMessage()
+        let next = FakeMessage()
+        let currentTask = current.speak(on: scheduler)
+        try await current.expectAttempts(1)
+        let nextTask = next.speak(on: scheduler)
+        try await waitForWaiting(1, on: scheduler)
+        try await expectSpeaking(true, on: scheduler)
+
+        scheduler.stopSpeaking()
+        // A dictation that begins while it falls silent must not revive it.
+        scheduler.setMicrophoneOpen(true)
+        scheduler.setMicrophoneOpen(false)
+
+        await assertStopped(currentTask)
+        XCTAssertEqual(current.attempts, 1)
+        try await next.expectAttempts(1)
+        next.end()
+        try await nextTask.value
+        try await expectSpeaking(false, on: scheduler)
+    }
+
+    func testAMessageStoppedAsItIsInterruptedDoesNotComeBack() async throws {
+        for _ in 0..<2_000 {
+            let scheduler = SpeechScheduler(limit: 4)
+            let attempts = Mutex(0)
+            let started = AsyncStream<Void>.makeStream()
+            let message = Task.detached {
+                try await scheduler.speak {
+                    attempts.withLock { $0 += 1 }
+                    started.continuation.yield()
+                    try await Task.sleep(for: .seconds(60))
+                }
+            }
+            for await _ in started.stream.prefix(1) {}
+            scheduler.setMicrophoneOpen(true)
+            for _ in 0..<Int.random(in: 0...3) { await Task.yield() }
+            scheduler.stopSpeaking()
+            scheduler.setMicrophoneOpen(false)
+            await assertStopped(message)
+            XCTAssertEqual(attempts.withLock { $0 }, 1)
+        }
+    }
+
+    func testAStoppedMessageDoesNotCountAsSpoken() async throws {
+        let scheduler = SpeechScheduler(limit: 4)
+        let message = Task {
+            try await scheduler.speak { try? await Task.sleep(for: .seconds(60)) }
+        }
+        try await expectSpeaking(true, on: scheduler)
+        scheduler.stopSpeaking()
+        await assertStopped(message)
+    }
+
     func testAnInterruptedMessageCanStillBeCancelled() async throws {
         let scheduler = SpeechScheduler(limit: 8)
         let message = FakeMessage()
@@ -191,8 +246,29 @@ final class SpeechSchedulerTests: XCTestCase {
         try await agentTask.value
     }
 
+    /// Reads until the scheduler reports this, which is what the menu shows.
+    private func expectSpeaking(_ expected: Bool, on scheduler: SpeechScheduler) async throws {
+        let reader = Task { await scheduler.isSpeaking.first { $0 == expected } }
+        let timeout = Task {
+            try await Task.sleep(for: .seconds(5))
+            reader.cancel()
+        }
+        defer { timeout.cancel() }
+        let reported = await reader.value
+        XCTAssertEqual(reported, expected)
+    }
+
     private func waitForWaiting(_ count: Int, on scheduler: SpeechScheduler) async throws {
         try await expect("\(count) waiting") { scheduler.waitingCount == count }
+    }
+
+    private func assertStopped(_ task: Task<Void, any Error>) async {
+        do {
+            try await task.value
+            XCTFail("Expected the message to be stopped")
+        } catch {
+            XCTAssertEqual(error as? SpeechSchedulerError, .stopped)
+        }
     }
 
     private func assertCancelled(_ task: Task<Void, any Error>) async {

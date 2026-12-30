@@ -9,8 +9,11 @@ import VoiceCore
 enum SpeechTurnEvent: Codable, Equatable, Sendable {
     case waiting
     case start
-    /// The microphone is open: be quiet now, and begin again at the next `start`.
-    case stop
+    /// Be quiet now. The microphone is open, so begin again at the next `start`,
+    /// unless `isFinal`: then the listener stopped this message. Older programs
+    /// and apps do not know `isFinal`.
+    case stop(isFinal: Bool? = nil)
+    /// Not to be spoken, because something else is speaking.
     case busy
     case refused(String)
 }
@@ -25,14 +28,25 @@ enum SpeechTurnServer {
             group.addTask {
                 do {
                     try await scheduler.speak(
-                        skipIfBusy: !wait, onWait: { events.send(.waiting) }
+                        skipIfBusy: !wait, onWait: { events.send(.waiting) },
+                        onInterrupted: { isFinal in
+                            events.send(.stop(isFinal: isFinal))
+                            guard isFinal else { return }
+                            // Ends the programs that do not know `isFinal`. A new
+                            // event would make them speak on by themselves.
+                            events.send(.busy)
+                            // The program disconnects once it is silent, which
+                            // cancels this. One that hangs must not keep the turn.
+                            try? await Task.sleep(for: .seconds(10))
+                        }
                     ) {
                         events.send(.start)
-                        defer { events.send(.stop) }
                         while true { try await Task.sleep(for: .seconds(3600)) }
                     }
                 } catch SpeechSchedulerError.busy {
                     events.send(.busy)
+                } catch SpeechSchedulerError.stopped {
+                    // The program knows already.
                 } catch {
                     events.send(.refused(error.localizedDescription))
                 }
@@ -92,6 +106,8 @@ enum SpeechTurnServer {
 public enum SpeechTurn {
     public enum Outcome: Sendable {
         case spoke
+        /// The listener stopped it.
+        case stopped
         /// Something else is speaking and the caller chose not to wait.
         case busy
         /// Voice is not running, or predates turns. `body` has not run.
@@ -161,11 +177,16 @@ public enum SpeechTurn {
                 onWaiting()
             case .app(.start):
                 startUnlessSpeaking()
+            case .app(.stop(isFinal: true)):
+                attempt?.task.cancel()
+                _ = await attempt?.task.result
+                return .stopped
             case .app(.stop):
                 guard let current = attempt, !onStop() else { continue }
                 current.task.cancel()
-                if case .success = await current.task.result { return .spoke }
-                attempt = nil
+                // If it ended normally, `finished` says so, unless a final stop
+                // came first.
+                if case .failure = await current.task.result { attempt = nil }
             case .app(.busy):
                 return .busy
             case .app(.refused(let reason)):

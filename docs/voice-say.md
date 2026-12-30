@@ -48,12 +48,17 @@ document, it continues from the paragraph it was reading instead. Narration you
 paused with Space stays paused, and Space does not resume it until the dictation
 is over. A new message waits for the dictation to end even without `--wait`.
 
+To cut a message short, choose **Stop Speaking** in Voice's menu. It ends the
+message for good, and the next one starts. A stopped `voice-say` exits 0: this is
+not an error, and the text should not be spoken again another way.
+
 `voice-say` does not start Voice for this. Without the app it speaks right away,
 and separate invocations still take turns with each other.
 
 A `say` command that another program runs directly cannot take a turn. Voice
-pauses it during a dictation and lets it continue where it stopped. Audio from
-other players, such as `afplay` or a browser, is not affected.
+pauses it during a dictation and lets it continue where it stopped, but **Stop
+Speaking** does not end it. Audio from other players, such as `afplay` or a
+browser, is not affected.
 
 Use `just install-cli` instead of copying the executable by itself. MLX needs
 the Metal resource bundles beside the real binary; the installer keeps them

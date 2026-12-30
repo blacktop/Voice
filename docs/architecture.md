@@ -128,9 +128,9 @@ on-device Apple model into the planning window and the response is spoken with
 `AVSpeechSynthesizer`, or with the opt-in local Qwen3-TTS model routed through
 `SwitchableSpeechOutput`. MLX synthesis streams audio chunks so playback starts
 before the full response is generated. Starting the next capture stops speech
-immediately regardless of engine. The planning window and menu-bar menu also
-expose **Stop Speaking**, which ends playback without interrupting or
-disconnecting the completed agent turn.
+immediately regardless of engine. The planning window also has **Stop
+Speaking**, which ends playback without interrupting or disconnecting the
+completed agent turn.
 
 The app decides who speaks. `SpeechScheduler` runs one message at a time and
 holds all of them while the microphone is open. Voice's own answers reach it
@@ -138,10 +138,12 @@ through `ScheduledSpeechOutput`; notification replay calls it directly; other
 programs ask for a turn over the notification socket (`SpeechTurn`). Such a
 program makes the sound itself and never sends its text or audio to the app. It
 is told to start and stop, and its turn ends when its connection closes, so a
-killed program cannot block the rest. A message that a dictation stops goes back
-to the front of the queue and runs again from its start. `VoiceSession` opens
-and closes the microphone for the scheduler around every capture. It also speaks
-a planning answer again after the dictation that interrupted it, unless the user
+killed program cannot block the rest. A message that a dictation stops goes
+back to the front of the queue and runs again from its start. **Stop Speaking**
+in the menu ends whatever message is playing for good, wherever it came from.
+The next one starts once that program is silent. `VoiceSession` opens and
+closes the microphone for the scheduler around every capture. It also speaks a
+planning answer again after the dictation that interrupted it, unless the user
 stopped the answer or asked the agent something else.
 
 `voice-say` plays system voices and recordings with `say` and `afplay`.

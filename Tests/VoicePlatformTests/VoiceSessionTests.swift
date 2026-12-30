@@ -620,6 +620,76 @@ final class VoiceSessionTests: XCTestCase {
         XCTAssertEqual(speeches, 2)
     }
 
+    func testADictationWaitsForAStoppedAnswerAndDoesNotReviveIt() async throws {
+        for presses in [1, 2] {
+            let speechOutput = BlockingSpeechOutput(isSlowToStop: true)
+            let injector = TypingTargetInjector(duration: .zero)
+            let phases = AsyncStream<VoiceSessionPhase>.makeStream()
+            let recordings = Mutex(0)
+            let scheduler = SpeechScheduler(limit: 4)
+            let session = makeSession(
+                injector: injector,
+                speechOutput: ScheduledSpeechOutput(engine: speechOutput, scheduler: scheduler),
+                onMicrophoneChange: { isOpen in
+                    if isOpen { recordings.withLock { $0 += 1 } }
+                    scheduler.setMicrophoneOpen(isOpen)
+                },
+                onPresentation: { phases.continuation.yield($0.phase) })
+            let turn = try await speakAnswer(on: session, through: speechOutput)
+
+            scheduler.stopSpeaking()
+            await speechOutput.stopping.wait()
+            for press in 1...presses {
+                if press > 1 { await session.handleHotkeyRelease(eventID: 2) }
+                await session.handleHotkeyPress(
+                    eventID: UInt64(press * 2 - 1), mode: .conservative, planning: false)
+                // Time for the press to reach the answer, which is still stopping.
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            // The first recording was the question.
+            XCTAssertEqual(recordings.withLock { $0 }, 1, "\(presses): the answer was still heard")
+
+            await speechOutput.stopRelease.open()
+            await turn.value
+            _ = await phases.stream.drop { $0 != .speaking }.first { $0 == .listening }
+            await session.handleHotkeyRelease(eventID: 4)
+            try await Task.sleep(for: .milliseconds(200))
+            let inserted = await injector.inserted
+            XCTAssertEqual(inserted, "Unused.", "\(presses) presses")
+            let speeches = await speechOutput.speeches
+            XCTAssertEqual(speeches, 1, "\(presses) presses")
+        }
+    }
+
+    func testATapOfTheHotkeyAsAStoppedAnswerEndsDoesNotReviveIt() async throws {
+        // Without protection this fails in about one round of seven.
+        for round in 0..<100 {
+            let speechOutput = BlockingSpeechOutput(isSlowToStop: true)
+            let scheduler = SpeechScheduler(limit: 4)
+            let session = makeSession(
+                injector: TypingTargetInjector(duration: .zero),
+                speechOutput: ScheduledSpeechOutput(engine: speechOutput, scheduler: scheduler),
+                onMicrophoneChange: { scheduler.setMicrophoneOpen($0) })
+            let turn = try await speakAnswer(on: session, through: speechOutput)
+            scheduler.stopSpeaking()
+            await speechOutput.stopping.wait()
+            let priority: TaskPriority = [.high, .medium, .low, .background][round % 4]
+            await Task(priority: priority) {
+                await session.handleHotkeyPress(eventID: 1, mode: .conservative, planning: false)
+                try? await Task.sleep(for: .milliseconds(1))
+                await session.handleHotkeyRelease(eventID: 2)
+            }.value
+            await speechOutput.stopRelease.open()
+            await turn.value
+            try await Task.sleep(for: .milliseconds(5))
+            let speeches = await speechOutput.speeches
+            guard speeches == 1 else {
+                await session.cancel()
+                return XCTFail("the answer came back in round \(round)")
+            }
+        }
+    }
+
     func testAnOldTeardownDoesNotLetSpeechIntoANewerRecording() async throws {
         let recognizer = BlockingFirstCancelRecognizer(text: "a new dictation")
         let transport = TestAgentTransport(response: "Unused")
@@ -1158,8 +1228,12 @@ private actor BlockingSpeechOutput: SpeechOutputting {
     func speak(_: String, voiceIdentifier _: String?) async throws {
         speeches += 1
         startContinuation.yield(())
-        try await withCheckedThrowingContinuation { continuation in
-            playbackContinuation = continuation
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                playbackContinuation = continuation
+            }
+        } onCancel: {
+            Task { await stopImmediately() }
         }
     }
 

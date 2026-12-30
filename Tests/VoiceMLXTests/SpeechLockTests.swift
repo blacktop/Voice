@@ -109,6 +109,26 @@ final class SpeechLockTests: XCTestCase {
         XCTAssertTrue(didRun, "queued work never ran")
     }
 
+    func testWaitingUntilTheLockIsFreeCanBeCancelled() async throws {
+        for isCancelled in [false, true] {
+            let fixture = LockFixture()
+            defer { fixture.cleanup() }
+            let held = try holdLock(at: fixture.url)
+            let url = fixture.url
+            let task = Task { () -> Bool in
+                var ran = false
+                try await SpeechLock.withLockWhenFree(at: url) { ran = true }
+                return ran
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            if isCancelled { task.cancel() } else { flock(held, LOCK_UN) }
+            switch await task.result {
+            case .success(let ran): XCTAssertTrue(ran && !isCancelled)
+            case .failure(let error): XCTAssertTrue(isCancelled && error is CancellationError)
+            }
+        }
+    }
+
     func testLockIsReleasedWhenTheBodyThrows() async throws {
         let fixture = LockFixture()
         defer { fixture.cleanup() }

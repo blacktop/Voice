@@ -29,9 +29,11 @@ In planning mode, Voice sends the finished transcript to the agent you choose:
   stdio, with permission requests denied and no MCP servers supplied. If the
   agent needs login, Voice runs its terminal auth command and retries once.
 
-Press Escape or **Stop Speaking** to interrupt a spoken response without
-disconnecting the agent. See [Privacy boundaries](docs/privacy.md) for what
-each backend can read, send, and retain.
+Press Escape in the planning window, or **Stop Speaking** in Voice's menu, to
+interrupt a spoken response without disconnecting the agent. The menu item also
+stops anything else Voice is saying, such as an agent's `voice-say` message. See
+[Privacy boundaries](docs/privacy.md) for what each backend can read, send, and
+retain.
 
 ## Requirements
 

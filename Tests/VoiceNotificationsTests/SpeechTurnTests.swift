@@ -51,6 +51,85 @@ final class SpeechTurnTests: XCTestCase {
         _ = try await nextTask.value
     }
 
+    func testAProgramTheListenerStoppedDoesNotSpeakAgain() async throws {
+        for name in ["speaking", "paused by its listener", "ends without an error"] {
+            let (path, scheduler, server) = try service()
+            defer { withExtendedLifetime(server) {} }
+            let program = Program(path: path, endsQuietly: name == "ends without an error")
+            let task = program.speak()
+            try await program.expect("start")
+            if name == "paused by its listener" { program.fallSilent() }
+
+            scheduler.stopSpeaking()
+
+            let outcome = try await task.value
+            XCTAssertEqual(outcome, .stopped, name)
+            XCTAssertEqual(program.log, ["start", "stop"], name)
+        }
+    }
+
+    func testAStopEndsProgramsOfOtherVersions() async throws {
+        let (path, scheduler, server) = try service()
+        defer { withExtendedLifetime(server) {} }
+        let older = try XCTUnwrap(NotificationSocket.connect(path))
+        defer { close(older) }
+        try NotificationSocket.send(
+            NotificationRPCRequest.speechTurn(wait: true), to: older,
+            until: .now.advanced(by: .seconds(5)))
+        func next() throws -> SpeechTurnEvent? {
+            try NotificationSocket.receive(
+                SpeechTurnEvent.self, from: older, until: .now.advanced(by: .seconds(5)))
+        }
+        XCTAssertEqual(try next(), .start)
+        scheduler.stopSpeaking()
+        XCTAssertEqual(try next(), .stop(isFinal: true))
+        XCTAssertEqual(try next(), .busy, "programs that do not know isFinal end at this")
+
+        let fromOlderApp = try JSONDecoder().decode(
+            SpeechTurnEvent.self, from: Data(#"{"stop":{}}"#.utf8))
+        XCTAssertEqual(fromOlderApp, .stop())
+    }
+
+    func testAProgramStoppedAsADictationInterruptsItIsNotReportedAsSpoken() async throws {
+        let path = try socketPath()
+        let listener = try listen(at: path)
+        defer { close(listener) }
+        let program = Program(path: path, endsQuietly: true)
+        let task = program.speak()
+        let app = try await accept(from: listener)
+        defer { close(app) }
+        for event in [SpeechTurnEvent.start, .stop(isFinal: false), .stop(isFinal: true)] {
+            try NotificationSocket.send(event, to: app, until: .now.advanced(by: .seconds(5)))
+            if event == .start { try await program.expect("start") }
+        }
+        let outcome = try await task.value
+        XCTAssertEqual(outcome, .stopped)
+        XCTAssertEqual(program.log, ["start", "stop"])
+    }
+
+    func testTheNextMessageWaitsUntilAStoppedProgramIsSilent() async throws {
+        let (path, scheduler, server) = try service()
+        defer { withExtendedLifetime(server) {} }
+        let program = Program(path: path)
+        let task = program.speak()
+        try await program.expect("start")
+        let logAtNextStart = Mutex<[String]>([])
+        let isWaiting = expectation(description: "the next message waits")
+        let next = Task {
+            try await scheduler.speak(onWait: { isWaiting.fulfill() }) {
+                logAtNextStart.withLock { $0 = program.log }
+            }
+        }
+        await fulfillment(of: [isWaiting], timeout: 5)
+
+        let stopTime = ContinuousClock.now
+        scheduler.stopSpeaking()
+        try await next.value
+        XCTAssertEqual(logAtNextStart.withLock { $0 }, ["start", "stop"])
+        XCTAssertLessThan(stopTime.duration(to: .now), .seconds(5), "it was not told to stop")
+        _ = try await task.value
+    }
+
     func testAProgramSpeaksByItselfWhenTheAppGoesAway() async throws {
         for isInterrupted in [false, true] {
             let path = try socketPath()
@@ -64,7 +143,7 @@ final class SpeechTurnTests: XCTestCase {
             try tell(.start)
             try await program.expect("start")
             if isInterrupted {
-                try tell(.stop)
+                try tell(.stop())
                 try await program.expect("stop")
             }
             close(app)
@@ -262,13 +341,18 @@ private func identity() throws -> NotificationAppIdentity {
 
 private final class Program: Sendable {
     private let path: String
+    private let endsQuietly: Bool
     private let events = Mutex<[String]>([])
     private let isFinished = Mutex(false)
     private let isSilent = Mutex(false)
 
     var log: [String] { events.withLock { $0 } }
 
-    init(path: String) { self.path = path }
+    /// `endsQuietly` is for speech that returns normally when it is cancelled.
+    init(path: String, endsQuietly: Bool = false) {
+        self.path = path
+        self.endsQuietly = endsQuietly
+    }
 
     func speak(wait: Bool = true) -> Task<SpeechTurn.Outcome, any Error> {
         Task {
@@ -280,7 +364,10 @@ private final class Program: Sendable {
                     self.record("start")
                     while !self.isFinished.withLock({ $0 }) {
                         do { try await Task.sleep(for: .milliseconds(1)) } catch {
+                            // Audio takes a moment to end, and nobody may go on before.
+                            await Task { try? await Task.sleep(for: .milliseconds(20)) }.value
                             self.record("stop")
+                            if self.endsQuietly { return }
                             throw error
                         }
                     }

@@ -87,6 +87,8 @@ public actor VoiceSession {
     /// An answer not yet heard in full. A dictation that interrupts it leaves it
     /// here, to be spoken again afterwards.
     private var unheardAnswer: PlanningAnswer?
+    /// Answers whose speech has not ended, even if their turn has.
+    private var answersInProgress = 0
     private var externalCaptureReservationID: UUID?
     private var recognizerUnload: (id: UUID, task: Task<Void, Never>)?
 
@@ -946,6 +948,8 @@ public actor VoiceSession {
 
     private func speak(_ answer: PlanningAnswer, captureID: UUID) async throws {
         unheardAnswer = answer
+        answersInProgress += 1
+        defer { answersInProgress -= 1 }
         phase = .speaking
         publish(
             .init(
@@ -957,7 +961,11 @@ public actor VoiceSession {
             )
         )
         do {
-            try await speechOutput.speak(answer.text, voiceIdentifier: selectedVoiceIdentifier)
+            do {
+                try await speechOutput.speak(answer.text, voiceIdentifier: selectedVoiceIdentifier)
+            } catch SpeechSchedulerError.stopped {
+                // The listener has heard enough, even if a dictation has begun since.
+            }
             if unheardAnswer?.id == answer.id { unheardAnswer = nil }
         } catch {
             // Only an interruption, which has already ended this turn, is worth
@@ -974,8 +982,9 @@ public actor VoiceSession {
         guard unheardAnswer != nil else { return }
         Task {
             try? await Task.sleep(for: delay)
-            // A turn can fail while its hotkey is still down.
-            while hotkeyHeld, phase == .idle, unheardAnswer != nil {
+            // A turn can fail while its hotkey is still down. And only once the
+            // answer has fallen silent is it known whether it was stopped.
+            while hotkeyHeld || answersInProgress > 0, phase == .idle, unheardAnswer != nil {
                 try? await Task.sleep(for: .milliseconds(100))
             }
             await speakUnheardAnswer()

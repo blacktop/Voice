@@ -335,6 +335,7 @@ final class VoiceAppModel {
     /// keeps the waiting programs' connections within the 4,096 files that the
     /// notification server makes room for.
     let speechScheduler = SpeechScheduler(limit: 1_024)
+    private(set) var isSpeaking = false
     private let directSpeechHold = DirectSpeechHold()
     @ObservationIgnored
     private var mlxSpeechOutput: MLXSpeechOutput?
@@ -531,6 +532,9 @@ final class VoiceAppModel {
                 hotkey.releaseHeldKey()
                 unloadMLXResourcesForSleep()
             }
+        }
+        Task { @MainActor [weak self, speechScheduler] in
+            for await isSpeaking in speechScheduler.isSpeaking { self?.isSpeaking = isSpeaking }
         }
         DefaultAudioInput.observeChanges { [weak self] in
             Task { @MainActor [weak self] in
@@ -1131,7 +1135,8 @@ final class VoiceAppModel {
         _ text: String, voice: NotificationReplayVoice,
         onPlaybackStarted: @escaping @Sendable () -> Void
     ) async throws {
-        let didSpeak = try await SpeechLock.withLock(whenBusy: .skip) {
+        // A program that was stopped can take a moment to let go of the lock.
+        try await SpeechLock.withLockWhenFree {
             try Task.checkCancellation()
             switch voice {
             case .system:
@@ -1148,10 +1153,6 @@ final class VoiceAppModel {
                         chunk, voiceIdentifier: identifier, onPlaybackStarted: started)
                 }
             }
-        }
-        guard didSpeak else {
-            throw VoiceNotificationError(
-                "Another voice-say is speaking. Try again when it finishes.")
         }
     }
 
